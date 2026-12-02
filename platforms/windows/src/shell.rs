@@ -7,15 +7,16 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{COLORREF, FILETIME, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, RECT, SYSTEMTIME};
 use windows::Win32::Globalization::{DATE_SHORTDATE, ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_CLOAK, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GetProcessHeap, GlobalAlloc, GlobalLock, GlobalUnlock, HEAP_FLAGS, HeapCompact, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
 };
-use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_READ};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::GetCurrentProcess;
@@ -23,12 +24,13 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificL
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    DragQueryFileW, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, HDROP, IFileOpenDialog, ILCreateFromPathW,
-    ILFree, IShellItem, SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
+    DROPFILES, DragQueryFileW, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, HDROP, IFileOpenDialog,
+    ILCreateFromPathW, ILFree, IShellItem, SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GWL_EXSTYLE, GetWindowLongPtrW, IsIconic, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GWL_EXSTYLE, GetWindowLongPtrW, IsIconic, LWA_ALPHA, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_RESTORE,
+    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, SystemParametersInfoW, WS_EX_APPWINDOW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCSTR, PCWSTR, w};
 use zipp_ui::{CardCorner, NoticeKind, Rgb, Shell};
@@ -142,6 +144,70 @@ fn date_text(t: &SYSTEMTIME, flags: ENUM_DATE_FORMATS_FLAGS) -> String {
     let mut buf = [0u16; 80];
     let n = unsafe { GetDateFormatEx(PCWSTR::null(), flags, Some(t), PCWSTR::null(), Some(&mut buf), PCWSTR::null()) };
     if n == 0 { format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay) } else { util::from_wide(&buf) }
+}
+
+/// Copies `data` into memory the clipboard takes over. The clipboard must be open.
+unsafe fn put_on_clipboard(format: u32, data: &[u8]) -> bool {
+    unsafe {
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1)) else { return false };
+        let p = GlobalLock(mem) as *mut u8;
+        if p.is_null() {
+            let _ = GlobalFree(Some(mem));
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+        let _ = GlobalUnlock(mem);
+        // On success the clipboard owns the memory.
+        if SetClipboardData(format, Some(HANDLE(mem.0))).is_err() {
+            let _ = GlobalFree(Some(mem));
+            return false;
+        }
+        true
+    }
+}
+
+/// Files as Explorer puts them on the clipboard (CF_HDROP): a DROPFILES header, then each path
+/// ending in a nul, then one more nul.
+fn drop_files(files: &[&PathBuf]) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    let header = std::mem::size_of::<DROPFILES>();
+    let df = DROPFILES { pFiles: header as u32, pt: POINT::default(), fNC: BOOL(0), fWide: BOOL(1) };
+    let mut out = vec![0u8; header];
+    unsafe { std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, out.as_mut_ptr(), header) };
+    for f in files {
+        for unit in f.as_os_str().encode_wide().chain(Some(0)) {
+            out.extend(unit.to_le_bytes());
+        }
+    }
+    out.extend(0u16.to_le_bytes());
+    out
+}
+
+/// A picture as a device-independent bitmap (CF_DIB): 32 bits a pixel, rows bottom up. Apps that
+/// ignore the fourth byte get see-through parts over white.
+fn dib(t: &zipp_ui::Thumb) -> Vec<u8> {
+    let (w, h) = (t.width as usize, t.height as usize);
+    let mut out = Vec::with_capacity(40 + w * h * 4);
+    // BITMAPINFOHEADER.
+    out.extend(40u32.to_le_bytes());
+    out.extend((w as i32).to_le_bytes());
+    out.extend((h as i32).to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(32u16.to_le_bytes());
+    out.extend(0u32.to_le_bytes()); // BI_RGB
+    out.extend(((w * h * 4) as u32).to_le_bytes());
+    out.extend(2835i32.to_le_bytes()); // 72 dpi
+    out.extend(2835i32.to_le_bytes());
+    out.extend(0u32.to_le_bytes());
+    out.extend(0u32.to_le_bytes());
+    for row in t.rgba.chunks_exact(w * 4).rev() {
+        for p in row.chunks_exact(4) {
+            let a = p[3] as u32;
+            let over = |c: u8| ((c as u32 * a + 255 * (255 - a)) / 255) as u8;
+            out.extend([over(p[2]), over(p[1]), over(p[0]), 255]);
+        }
+    }
+    out
 }
 
 impl Shell for WinShell {
@@ -295,13 +361,89 @@ impl Shell for WinShell {
 
     fn style_card(&self, window: &slint::Window) {
         let Some(h) = hwnd(window) else { return };
-        set_attr(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark()));
+        let dark = dark();
+        set_attr(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark));
         set_attr(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
+        // A quiet rim to go with the card's darker grey: Windows' own is lighter (#2f2f2f).
+        // Light cards keep Windows' rim.
+        let rim = if dark { colorref((0x26, 0x26, 0x26)).0 } else { DWMWA_COLOR_DEFAULT };
+        set_attr(h, DWMWA_BORDER_COLOR, &rim);
         unsafe {
             // Never takes the focus from what the person is doing, and stays out of Alt+Tab.
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             let ex = (ex | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
             SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
+        }
+    }
+
+    fn show_card(&self, window: &slint::Window, alpha: f32, show: &mut dyn FnMut()) {
+        // Showing a window gives it winit's own extended styles again: no longer layered (so
+        // not faded), and able to take the focus. Hidden from the screen by DWM meanwhile, it
+        // gets ours back before anyone can see it.
+        let h = hwnd(window);
+        if let Some(h) = h {
+            set_attr(h, DWMWA_CLOAK, &BOOL(1));
+        }
+        show();
+        self.style_card(window);
+        self.card_alpha(window, alpha);
+        if let Some(h) = h {
+            set_attr(h, DWMWA_CLOAK, &BOOL(0));
+        }
+    }
+
+    fn card_alpha(&self, window: &slint::Window, alpha: f32) {
+        let Some(h) = hwnd(window) else { return };
+        unsafe {
+            // A layered window can be see-through as a whole. It stays layered once it has
+            // faded in: taking that away again would need the whole card painted afresh.
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_LAYERED.0 == 0 {
+                if alpha >= 1.0 {
+                    return;
+                }
+                SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as isize);
+            }
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, LWA_ALPHA);
+        }
+    }
+
+    fn can_copy_files(&self) -> bool {
+        true
+    }
+
+    fn copy_files(&self, paths: &[PathBuf], picture: Option<&zipp_ui::Thumb>) -> bool {
+        let files: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
+        if files.is_empty() {
+            return false;
+        }
+        unsafe {
+            // Another app may have the clipboard open for a moment (a clipboard manager reading
+            // what was just copied): try a few times before giving up.
+            let mut tries = 0;
+            while OpenClipboard(Some(crate::host::hwnd())).is_err() {
+                tries += 1;
+                if tries == 8 {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let _ = EmptyClipboard();
+            // As Explorer's Copy puts them: pasted in a folder they're copied, never moved.
+            let ok = put_on_clipboard(CF_HDROP.0 as u32, &drop_files(&files));
+            put_on_clipboard(RegisterClipboardFormatW(w!("Preferred DropEffect")), &1u32.to_le_bytes());
+            if let Some(t) = picture.filter(|t| t.width > 0 && t.height > 0 && t.rgba.len() == t.width as usize * t.height as usize * 4) {
+                put_on_clipboard(CF_DIB.0 as u32, &dib(t));
+                // A PNG as it is too, so apps that read one keep its transparency.
+                if let [one] = files.as_slice()
+                    && one.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
+                    && let Ok(png) = std::fs::read(one)
+                {
+                    put_on_clipboard(RegisterClipboardFormatW(w!("PNG")), &png);
+                }
+            }
+            let _ = CloseClipboard();
+            ok
         }
     }
 

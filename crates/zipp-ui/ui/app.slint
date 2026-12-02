@@ -374,6 +374,7 @@ export component MainWindow inherits Window {
                     put-away(id) => { if c.state == 0 { App.arrival-hide(id); } else { App.arrival-dismiss(id); } }
                     open(id) => { App.arrival-open-all(id); }
                     reveal(id) => { App.arrival-reveal(id); }
+                    copy(id) => { App.arrival-copy(id); }
                     show(id, i) => { App.arrival-show(id, i); }
                 }
             }

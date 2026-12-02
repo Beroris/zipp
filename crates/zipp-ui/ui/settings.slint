@@ -144,6 +144,12 @@ export component SettingsPage inherits Rectangle {
                     description: "Tell me when someone wants to send, and when files arrive.";
                     Toggle { checked <=> App.set-notifications; label: "Notifications"; toggled => { App.settings-changed(); } }
                 }
+                Divider { }
+                SettingRow {
+                    title: "Preview what arrives";
+                    description: "A card in the corner with what arrived, to open, copy or drag into another app.";
+                    Toggle { checked <=> App.set-previews; label: "Preview what arrives"; toggled => { App.settings-changed(); } }
+                }
             }
 
             Group {

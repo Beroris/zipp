@@ -83,6 +83,8 @@ pub struct Settings {
     pub visible: bool,
     pub keep_history: bool,
     pub notifications: bool,
+    /// On a computer: a card in the corner of the screen with a preview of what arrived.
+    pub previews: bool,
     /// Keep receiving in the tray after the window closes.
     pub close_to_tray: bool,
     pub launch_at_login: bool,
@@ -101,6 +103,7 @@ impl Default for Settings {
             visible: true,
             keep_history: true,
             notifications: true,
+            previews: true,
             close_to_tray: true,
             launch_at_login: false,
             open_when_received: false,

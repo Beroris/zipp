@@ -102,6 +102,10 @@ Where it shows depends on the platform:
   taskbar, so they show with Zipp's window closed (`Shell::card_corner`). They never take the
   focus or a taskbar button (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, set in `Shell::style_card`).
   The Win32 loop hands over to Slint's when the first card appears, as it does for the window.
+  A card slides and fades in (`Shell::show_card`, `Shell::card_alpha`). Showing a window gives
+  it winit's own extended styles back, so DWM cloaks it until ours are on again. Copy puts what
+  arrived on the clipboard as Explorer's Copy would, and a lone photo as a picture too
+  (`Shell::copy_files`). Settings › Preview what arrives turns the cards off.
 - **macOS and Linux:** the same cards in the corner of Zipp's window, which is open while Zipp
   runs there.
 

@@ -234,8 +234,27 @@ pub trait Shell {
     fn card_corner(&self) -> Option<CardCorner> {
         None
     }
-    /// A card's window now exists: round its corners, keep it out of the way.
+    /// A card's window now exists, not yet shown: round its corners, keep it out of the way.
     fn style_card(&self, _window: &slint::Window) {}
+    /// How opaque a card's window is, from 0 to 1, as it fades in or out. Cards still slide
+    /// where a system can't fade a window.
+    fn card_alpha(&self, _window: &slint::Window, _alpha: f32) {}
+    /// Puts a card's window on screen `alpha` opaque: `show` shows it. Where showing a window
+    /// undoes its styling, the shell puts it back before the window can be seen.
+    fn show_card(&self, window: &slint::Window, alpha: f32, show: &mut dyn FnMut()) {
+        show();
+        self.card_alpha(window, alpha);
+    }
+    /// Whether files can be put on the clipboard, to paste into another app.
+    fn can_copy_files(&self) -> bool {
+        false
+    }
+    /// Puts files on the clipboard as if they were copied in the file manager, and `picture`
+    /// (one photo, full size) too, for apps that take a picture rather than a file. True if the
+    /// clipboard took them.
+    fn copy_files(&self, _paths: &[PathBuf], _picture: Option<&Thumb>) -> bool {
+        false
+    }
     /// Lets the person drag files out of `window` (a card) into another app, while the mouse
     /// button is down. True if they were dropped somewhere; false if not, or if this system can't.
     fn drag_out(&self, _window: &slint::Window, _paths: &[PathBuf]) -> bool {
@@ -819,7 +838,7 @@ impl Controller {
     }
 
     fn settings_from_view(&self) {
-        let Some((name, mode, visible, keep, tray, login, notify, open)) = self.win.borrow().as_ref().map(|w| {
+        let Some((name, mode, visible, keep, tray, login, notify, previews, open)) = self.win.borrow().as_ref().map(|w| {
             let a = w.win.global::<App>();
             (
                 a.get_set_name(),
@@ -829,6 +848,7 @@ impl Controller {
                 a.get_set_close_to_tray(),
                 a.get_set_launch_at_login(),
                 a.get_set_notifications(),
+                a.get_set_previews(),
                 a.get_set_open_when_received(),
             )
         }) else {
@@ -846,6 +866,7 @@ impl Controller {
         s.keep_history = keep;
         s.close_to_tray = tray;
         s.notifications = notify;
+        s.previews = previews;
         s.open_when_received = open;
         if login != old.launch_at_login {
             match self.shell.set_launch_at_login(login) {
@@ -853,9 +874,14 @@ impl Controller {
                 Err(e) => self.toast(&format!("Couldn't change that: {e}")),
             }
         }
+        let previews_changed = s.previews != old.previews;
         self.engine.update_settings(s);
         self.refresh_settings();
         self.refresh_status();
+        // Cards already on screen go (or come back) at once.
+        if previews_changed {
+            self.show_arrivals();
+        }
     }
 
     fn toast(&self, text: &str) {
@@ -1003,7 +1029,7 @@ impl Controller {
                     self.shell.reveal(p);
                 }
                 // A card in the corner of the screen already says so.
-                let carded = !self.shell.touch() && self.shell.card_corner().is_some() && self.engine.settings().notifications;
+                let carded = !self.shell.touch() && self.shell.card_corner().is_some() && self.engine.settings().previews;
                 if !self.window_visible() && !carded {
                     self.notify(&format!("Received {title}"), &format!("From {peer}. Click to open it."), NoticeKind::Received(saved));
                 }
@@ -1213,6 +1239,7 @@ impl Controller {
             a.set_set_close_to_tray(s.close_to_tray);
             a.set_set_launch_at_login(s.launch_at_login);
             a.set_set_notifications(s.notifications);
+            a.set_set_previews(s.previews);
             a.set_set_open_when_received(s.open_when_received);
         });
     }

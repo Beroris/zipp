@@ -359,12 +359,28 @@ fn main() {
     let card = CardWindow::new().expect("make a card");
     card.global::<Theme>().set_dark(!light);
     card.global::<Theme>().set_motion(false);
-    card.set_a(app.get_cards().row_data(0).expect("a card"));
+    // Windows can put what arrived on the clipboard.
+    let arrived = ArrivalRow { can_copy: true, ..app.get_cards().row_data(0).expect("a card") };
+    // First as it's still arriving, then finished: the height it asks for follows at once, with
+    // no paint in between (the size of its window is set from it before it's drawn).
+    card.set_a(ArrivalRow { state: 0, progress: 0.4, percent: 40, moved: s("1.2 MB of 3.1 MB"), heroes: model(vec![]), ..arrived.clone() });
     card.show().expect("show the card");
     let cw = cards.borrow().last().cloned().expect("the card's window");
     cw.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
     let h = (card.get_want_height() * scale).round() as u32;
+    render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-arriving-{tag}@{scale}x.png")));
+    card.set_a(arrived.clone());
+    let h = (card.get_want_height() * scale).round() as u32;
     render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-{tag}@{scale}x.png")));
+    // A wide photo, just copied.
+    card.set_a(ArrivalRow { heroes: model(vec![photo(1920, 1080)]), copied: true, ..arrived.clone() });
+    let h = (card.get_want_height() * scale).round() as u32;
+    render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-copied-{tag}@{scale}x.png")));
+    // The clipboard was busy: it says so, to try again.
+    card.set_a(ArrivalRow { copy_failed: true, ..arrived.clone() });
+    let h = (card.get_want_height() * scale).round() as u32;
+    render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-copy-failed-{tag}@{scale}x.png")));
+    card.set_a(arrived);
     card.set_compact(true);
     let h = (card.get_want_height() * scale).round() as u32;
     render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-compact-{tag}@{scale}x.png")));

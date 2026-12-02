@@ -351,11 +351,17 @@ export component ArriveCard inherits Panel {
     callback put-away(int);
     callback open(int);
     callback reveal(int);
+    callback copy(int);
     callback show(int, int);
+    // The big preview: only on the newest card, once a preview has been made.
+    property <bool> shows-hero: !root.compact && root.a.heroes.length > 0;
     border-radius: Theme.radius;
     height: lay.preferred-height;
     accessible-role: groupbox;
     accessible-label: a.state == 1 ? a.from + " sent you " + a.title : "Receiving from " + a.from;
+    // Each state's part is always there, folded to nothing while it's another state's turn. An
+    // `if` is only built at the next paint, so the height the card asks for would lag a step
+    // behind: a photo that had just arrived got the height of a card without its picture.
     lay := VerticalLayout {
         padding: 14px;
         spacing: 0px;
@@ -375,59 +381,86 @@ export component ArriveCard inherits Panel {
             if root.a.state == 0: Rectangle { horizontal-stretch: 1; }
             IconButton { icon: Icons.close; tip: root.a.state == 0 ? "Hide" : "Close"; size: 24px; icon-size: 13px; clicked => { root.put-away(root.a.id); } }
         }
-        if root.a.state == 0: VerticalLayout {
-            padding-top: root.compact ? 8px : 12px;
-            spacing: 0px;
-            Tiles { a: root.a; columns: 5; rows: 1; gap: 6px; folded: root.compact; }
-            // Folded away on an earlier card: the line under the bar still shows how far it has got.
-            Rectangle {
-                height: root.compact ? 0px : tr.preferred-height;
-                visible: !root.compact;
-                tr := HorizontalLayout {
-                    padding-top: 12px;
-                    spacing: 10px;
-                    VerticalLayout {
-                        alignment: end;
-                        spacing: 0px;
-                        horizontal-stretch: 1;
-                        Text { text: root.a.title; color: Theme.text; font-size: 14px; font-weight: 500; overflow: elide; }
-                        Text { text: root.a.detail; color: Theme.secondary; font-size: 11.5px; overflow: elide; }
+        // Arriving.
+        Rectangle {
+            height: root.a.state == 0 ? moving.preferred-height : 0px;
+            visible: root.a.state == 0;
+            moving := VerticalLayout {
+                padding-top: root.compact ? 8px : 12px;
+                spacing: 0px;
+                Tiles { a: root.a; columns: 5; rows: 1; gap: 6px; folded: root.compact; }
+                // Folded away on an earlier card: the line under the bar still shows how far it has got.
+                Rectangle {
+                    height: root.compact ? 0px : tr.preferred-height;
+                    visible: !root.compact;
+                    tr := HorizontalLayout {
+                        padding-top: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: end;
+                            spacing: 0px;
+                            horizontal-stretch: 1;
+                            Text { text: root.a.title; color: Theme.text; font-size: 14px; font-weight: 500; overflow: elide; }
+                            Text { text: root.a.detail; color: Theme.secondary; font-size: 11.5px; overflow: elide; }
+                        }
+                        Text { text: root.a.percent + "%"; color: Theme.text; font-size: 24px; font-weight: 330; letter-spacing: -0.6px; vertical-alignment: bottom; }
                     }
-                    Text { text: root.a.percent + "%"; color: Theme.text; font-size: 24px; font-weight: 330; letter-spacing: -0.6px; vertical-alignment: bottom; }
+                }
+                Meter { value: root.a.progress; stitch: false; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: root.compact ? root.a.percent + "%" + (root.a.left != "" ? " · " + root.a.left : "") + " · " + root.a.title : root.a.left != "" ? root.a.moved + " · " + root.a.left : root.a.moved; color: Theme.secondary; font-size: 11.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Button { text: "Cancel"; height: 28px; font-size: 12px; clicked => { root.cancel(root.a.id); } }
                 }
             }
-            Meter { value: root.a.progress; stitch: false; }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: root.compact ? root.a.percent + "%" + (root.a.left != "" ? " · " + root.a.left : "") + " · " + root.a.title : root.a.left != "" ? root.a.moved + " · " + root.a.left : root.a.moved; color: Theme.secondary; font-size: 11.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                Button { text: "Cancel"; height: 28px; font-size: 12px; clicked => { root.cancel(root.a.id); } }
+        }
+        // Arrived.
+        Rectangle {
+            height: root.a.state == 1 ? done.preferred-height : 0px;
+            visible: root.a.state == 1;
+            done := VerticalLayout {
+                padding-top: 12px;
+                spacing: 0px;
+                // As tall as the picture needs to show all of it, within reason.
+                Heroes {
+                    images: root.a.heroes;
+                    can-drag: root.can-drag;
+                    visible: root.shows-hero;
+                    height: !root.shows-hero ? 0px : clamp(root.hero-width * Math.max(1, self.now.height) / Math.max(1, self.now.width), min(170px, root.hero-max), root.hero-max);
+                    show(i) => { root.show(root.a.id, i); }
+                    drag(i) => { root.drag(root.a.id, i); }
+                }
+                Rectangle { height: root.shows-hero ? 12px : 0px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: "Open"; icon: Icons.eye; kind: root.compact ? 0 : 1; height: 32px; clicked => { root.open(root.a.id); } }
+                    Button { text: "Show in folder"; icon: Icons.folder; height: 32px; clicked => { root.reveal(root.a.id); } }
+                    // Onto the clipboard, to paste anywhere: the files, and a photo as a picture too.
+                    // If another app is holding the clipboard, the button says so on the card
+                    // itself, since Zipp's window is usually closed.
+                    if root.a.can-copy: Button {
+                        text: root.a.copied ? "Copied" : root.a.copy-failed ? "Try again" : "Copy";
+                        icon: root.a.copied ? Icons.check : root.a.copy-failed ? Icons.warning : Icons.clipboard;
+                        tip: root.a.copy-failed ? "That didn't copy. Try again." : "Copy to the clipboard";
+                        height: 32px;
+                        clicked => { if !root.a.copied { root.copy(root.a.id); } }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
             }
         }
-        if root.a.state == 1: VerticalLayout {
-            padding-top: 12px;
-            spacing: root.compact ? 0px : 12px;
-            // As tall as the picture needs to show all of it, within reason.
-            // Folded away rather than removed when compact, so the card's height follows at once.
-            if root.a.heroes.length > 0: Heroes {
-                images: root.a.heroes;
-                can-drag: root.can-drag;
-                visible: !root.compact;
-                height: root.compact ? 0px : clamp(root.hero-width * Math.max(1, self.now.height) / Math.max(1, self.now.width), min(170px, root.hero-max), root.hero-max);
-                show(i) => { root.show(root.a.id, i); }
-                drag(i) => { root.drag(root.a.id, i); }
+        // Didn't arrive.
+        Rectangle {
+            height: root.a.state == 2 ? failed.preferred-height : 0px;
+            visible: root.a.state == 2;
+            failed := VerticalLayout {
+                Text {
+                    text: root.a.status;
+                    color: Theme.secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                Button { text: "Open"; icon: Icons.eye; kind: root.compact ? 0 : 1; height: 32px; clicked => { root.open(root.a.id); } }
-                Button { text: "Show in folder"; icon: Icons.folder; height: 32px; clicked => { root.reveal(root.a.id); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-        }
-        if root.a.state == 2: Text {
-            text: root.a.status;
-            color: Theme.secondary;
-            font-size: 12px;
-            wrap: word-wrap;
         }
     }
 }
@@ -440,12 +473,13 @@ export component CardWindow inherits Window {
     always-on-top: true;
     default-font-family: "Geist";
     default-font-size: 13px;
-    background: Theme.card;
+    background: Theme.popup;
     in property <ArrivalRow> a;
     callback cancel(int);
     callback put-away(int);
     callback open(int);
     callback reveal(int);
+    callback copy(int);
     callback show(int, int);
     in property <bool> compact;
     // The tallest its picture may be, from the height of the screen it's on.
@@ -454,12 +488,17 @@ export component CardWindow inherits Window {
     // The height its content wants: the controller sizes the window to it (a binding here resizes
     // the window without repainting all of it) and stacks the cards by it.
     out property <length> want-height: card.preferred-height;
+    // The height it wants changed after the controller last asked (wrapped text meeting the
+    // window's real width, say). Called at the next turn of the event loop.
+    callback resized();
+    changed want-height => { root.resized(); }
     card := ArriveCard {
         a: root.a;
         y: 0px;
         lifted: false;
         border-width: 0px;
         border-radius: 0px;
+        background: Theme.popup;
         width: parent.width;
         compact: root.compact;
         can-drag: true;
@@ -468,6 +507,7 @@ export component CardWindow inherits Window {
         put-away(id) => { root.put-away(id); }
         open(id) => { root.open(id); }
         reveal(id) => { root.reveal(id); }
+        copy(id) => { root.copy(id); }
         show(id, i) => { root.show(id, i); }
         drag(id, i) => { root.drag(id, i); }
     }

@@ -8,8 +8,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use zipp_core::engine::{TransferId, TransferInfo, TransferState, human_bytes, moved};
 use zipp_core::names::{Media, PARTIAL_SUFFIX, media_kind};
 use zipp_core::store::Direction;
@@ -27,6 +28,23 @@ const MAX_CARDS: usize = 3;
 const CARD_WIDTH: f32 = 360.0;
 const CARD_MARGIN: f32 = 16.0;
 const CARD_GAP: f32 = 10.0;
+/// How long a card takes to come in, to move along the stack, and to go.
+const ENTER: Duration = Duration::from_millis(280);
+const SHIFT: Duration = Duration::from_millis(220);
+const LEAVE: Duration = Duration::from_millis(170);
+/// How far a card slides in from the right as it fades in, and out as it fades out.
+const SLIDE_IN: f32 = 36.0;
+const SLIDE_OUT: f32 = 20.0;
+/// Animation frames while a card moves.
+const FRAME: Duration = Duration::from_millis(15);
+/// The longest a new card waits before it comes in, for its transfer to finish and its preview.
+const HOLD: Duration = Duration::from_millis(600);
+/// How long a card says "Copied" before it goes.
+const COPIED_FOR: Duration = Duration::from_millis(900);
+/// How long a card says a copy didn't work before offering it again.
+const COPY_FAILED_FOR: Duration = Duration::from_millis(2500);
+/// The longest side of a photo put on the clipboard as a picture. Phone photos fit whole.
+const CLIPBOARD_PX: u32 = 8192;
 
 /// A preview's pixels, made on a worker thread.
 pub struct Thumb {
@@ -54,6 +72,23 @@ pub fn thumbnail(path: &Path, media: Media, px: u32) -> Option<Thumb> {
     }
     let small = img.thumbnail(px, px).into_rgba8();
     Some(Thumb { width: small.width(), height: small.height(), rgba: small.into_raw() })
+}
+
+/// A photo at full size, turned the right way up, for the clipboard. Only a huge one is made
+/// smaller, to CLIPBOARD_PX on its longest side.
+fn full_picture(path: &Path) -> Option<Thumb> {
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    if img.width().max(img.height()) > CLIPBOARD_PX {
+        img = img.resize(CLIPBOARD_PX, CLIPBOARD_PX, image::imageops::FilterType::Triangle);
+    }
+    let rgba = img.into_rgba8();
+    Some(Thumb { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }
 
 /// Previews for a page shared as a link: small JPEGs of each photo and video, made off the UI
@@ -113,7 +148,63 @@ pub(crate) struct Arrival {
     landed: u64,
     /// Put out of the way while still arriving; it carries on, and shows in Transfers.
     hidden: bool,
-    window: Option<CardWindow>,
+    /// Just put on the clipboard: the card says so, then goes.
+    copied: bool,
+    /// Just failed to go on the clipboard: the card says so for a moment.
+    copy_failed: bool,
+    window: Option<Card>,
+}
+
+/// A card in a window of its own, in the corner of the screen.
+struct Card {
+    w: CardWindow,
+    /// Its native window exists and is styled, so it can be shown without a flash of the
+    /// unstyled one.
+    ready: bool,
+    /// Where it belongs (its top left, in physical pixels), once placed.
+    at: Option<(i32, i32)>,
+    /// On its way in, or along the stack.
+    motion: Option<Motion>,
+    /// When it was made: a new card waits a moment before it comes in (see `holds_back`).
+    made: Instant,
+}
+
+/// A card on its way somewhere: how far it was from where it belongs, and how opaque, when it
+/// set off. Both ease out to nothing and to full.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Motion {
+    start: Instant,
+    length: Duration,
+    dx: f32,
+    dy: f32,
+    alpha: f32,
+}
+
+impl Motion {
+    fn progress(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.start).as_secs_f32() / self.length.as_secs_f32()).clamp(0.0, 1.0)
+    }
+
+    /// Where it is now, from where it belongs, and how opaque.
+    fn at(&self, now: Instant) -> (f32, f32, f32) {
+        // Ease out: quick to start, settling gently.
+        let e = 1.0 - (1.0 - self.progress(now)).powi(3);
+        (self.dx * (1.0 - e), self.dy * (1.0 - e), self.alpha + (1.0 - self.alpha) * e)
+    }
+
+    fn done(&self, now: Instant) -> bool {
+        self.progress(now) >= 1.0
+    }
+}
+
+/// A card on its way out: fading and sliding away from where it was, then gone.
+struct Leaving {
+    w: CardWindow,
+    from: (i32, i32),
+    alpha: f32,
+    /// How far it slides, in physical pixels.
+    dx: f32,
+    start: Instant,
 }
 
 #[derive(Default)]
@@ -121,6 +212,10 @@ pub(crate) struct Arrivals {
     /// Oldest first.
     list: Vec<Arrival>,
     previews: Option<mpsc::Sender<Job>>,
+    /// Cards put away, fading out.
+    leaving: Vec<Leaving>,
+    /// Moves the cards along while any of them is moving.
+    frames: slint::Timer,
 }
 
 struct Job {
@@ -162,18 +257,36 @@ impl Controller {
             return;
         }
         let gone = matches!(t.state, TransferState::Cancelled { by_peer: false } | TransferState::Declined(_));
-        {
+        // With previews turned off, a computer has nothing to show it in: one that has finished
+        // isn't kept, and a new one isn't started.
+        let shown = self.previews_on();
+        let removed = {
             let mut ar = self.arrivals.borrow_mut();
             match ar.list.iter().position(|a| a.t.id == t.id) {
-                Some(i) if gone => drop(ar.list.remove(i)),
-                Some(i) => ar.list[i].t = t.clone(),
-                None if gone || matches!(t.state, TransferState::Preparing | TransferState::Connecting | TransferState::Waiting) => return,
+                Some(i) if gone || (!shown && t.state.is_final()) => ar.list.remove(i).window,
+                Some(i) => {
+                    ar.list[i].t = t.clone();
+                    None
+                }
+                None if !shown || gone || matches!(t.state, TransferState::Preparing | TransferState::Connecting | TransferState::Waiting) => return,
                 // One that failed before anything moved needs no card: the notification says so.
                 None if matches!(t.state, TransferState::Failed(_) | TransferState::Cancelled { .. }) && t.done == 0 => return,
-                None => ar.list.push(Arrival { t: t.clone(), items: Vec::new(), media: Vec::new(), landed: 0, hidden: false, window: None }),
+                None => {
+                    ar.list.push(Arrival { t: t.clone(), items: Vec::new(), media: Vec::new(), landed: 0, hidden: false, copied: false, copy_failed: false, window: None });
+                    None
+                }
             }
+        };
+        if let Some(c) = removed {
+            self.retire(c);
         }
         self.show_arrivals();
+    }
+
+    /// Whether what arrives is shown: always on a phone (its sheet), and on a computer unless
+    /// the person turned the cards off.
+    fn previews_on(&self) -> bool {
+        self.shell.touch() || self.engine.settings().previews
     }
 
     pub(crate) fn arrival_landed(&self, id: TransferId, paths: Vec<PathBuf>) {
@@ -329,12 +442,16 @@ impl Controller {
             heroes: ModelRc::new(VecModel::from(heroes)),
             place: place.into(),
             can_save: self.shell.can_save_photos() && !a.media.is_empty(),
+            can_copy: self.shell.can_copy_files() && !t.saved_to.is_empty(),
+            copied: a.copied,
+            copy_failed: a.copy_failed,
             keep: 0,
         }
     }
 
     /// Puts what's arriving on screen: the newest as a sheet on a phone, cards on a computer.
     pub(crate) fn show_arrivals(&self) {
+        self.drop_displaced();
         if self.shell.touch() {
             let row = {
                 let ar = self.arrivals.borrow();
@@ -352,7 +469,7 @@ impl Controller {
             });
             return;
         }
-        let cards = self.engine.settings().notifications;
+        let cards = self.engine.settings().previews;
         if self.shell.card_corner().is_some() {
             self.show_card_windows(cards);
             return;
@@ -377,6 +494,30 @@ impl Controller {
         self.with_win(|w| w.global::<App>().set_cards(ModelRc::new(VecModel::from(rows))));
     }
 
+    /// Finished ones pushed out of the stack by newer ones go, previews and all. Kept, they'd
+    /// hold their pictures in memory and come back out of turn when a newer card closed.
+    /// Transfers still lists them. One put away while still arriving stays, for its
+    /// notification to bring back.
+    fn drop_displaced(&self) {
+        let gone: Vec<Card> = {
+            let mut ar = self.arrivals.borrow_mut();
+            let (mut newer, mut gone) = (0, Vec::new());
+            for i in (0..ar.list.len()).rev() {
+                if ar.list[i].hidden {
+                    continue;
+                }
+                newer += 1;
+                if newer > MAX_CARDS && ar.list[i].t.state.is_final() {
+                    gone.extend(ar.list.remove(i).window);
+                }
+            }
+            gone
+        };
+        for c in gone {
+            self.retire(c);
+        }
+    }
+
     /// Cards in windows of their own, stacked up from the corner of the screen.
     fn show_card_windows(&self, on: bool) {
         let ids: Vec<TransferId> = {
@@ -384,10 +525,10 @@ impl Controller {
             let visible: Vec<&Arrival> = ar.list.iter().filter(|a| on && !a.hidden).collect();
             visible.iter().skip(visible.len().saturating_sub(MAX_CARDS)).map(|a| a.t.id).collect()
         };
-        // Close the ones no longer shown.
-        let closing: Vec<CardWindow> = self.arrivals.borrow_mut().list.iter_mut().filter(|a| !ids.contains(&a.t.id)).filter_map(|a| a.window.take()).collect();
-        for w in closing {
-            let _ = w.hide();
+        // The ones no longer shown go.
+        let closing: Vec<Card> = self.arrivals.borrow_mut().list.iter_mut().filter(|a| !ids.contains(&a.t.id)).filter_map(|a| a.window.take()).collect();
+        for c in closing {
+            self.retire(c);
         }
         if ids.is_empty() {
             return;
@@ -400,7 +541,7 @@ impl Controller {
                 let Some(a) = ar.list.iter().find(|a| a.t.id == *id) else { continue };
                 self.row(a, 5)
             };
-            let existing = self.arrivals.borrow().list.iter().find(|a| a.t.id == *id).and_then(|a| a.window.as_ref().map(|w| w.clone_strong()));
+            let existing = self.arrivals.borrow().list.iter().find(|a| a.t.id == *id).and_then(|a| a.window.as_ref().map(|c| c.w.clone_strong()));
             match existing {
                 Some(w) => {
                     if w.get_a() != row {
@@ -415,18 +556,66 @@ impl Controller {
                     theme.set_motion(self.shell.animations());
                     w.set_a(row);
                     if let Some(a) = self.arrivals.borrow_mut().list.iter_mut().find(|a| a.t.id == *id) {
-                        a.window = Some(w.clone_strong());
+                        a.window = Some(Card { w: w.clone_strong(), ready: false, at: None, motion: None, made: Instant::now() });
                     }
+                    self.when_card_made(*id, &w);
+                    // Once the wait is over it comes in, finished or not.
+                    let weak = self.weak();
+                    slint::Timer::single_shot(HOLD, move || {
+                        if let Some(c) = weak.upgrade() {
+                            c.place_cards();
+                        }
+                    });
                 }
             }
         }
         self.place_cards();
     }
 
-    /// Stacks the cards up from the bottom right corner of the screen, the newest lowest.
+    /// Slint makes a card's native window, hidden, at the next turn of its event loop. Once it's
+    /// there the shell styles it, and the card can come in.
+    fn when_card_made(&self, id: TransferId, w: &CardWindow) {
+        use slint::winit_030::WinitWindowAccessor;
+        let weak = self.weak();
+        let card = w.as_weak();
+        let ready = move |styled: bool| {
+            let Some(c) = weak.upgrade() else { return };
+            if styled && let Some(w) = card.upgrade() {
+                c.shell.style_card(w.window());
+            }
+            // Unless it was put away while it was being made.
+            if let Some(card) = c.arrivals.borrow_mut().list.iter_mut().find(|a| a.t.id == id).and_then(|a| a.window.as_mut()) {
+                card.ready = true;
+            }
+            c.place_cards();
+        };
+        let made = w.as_weak();
+        let ready_later = ready.clone();
+        let wait = slint::spawn_local(async move {
+            let Some(w) = made.upgrade() else { return };
+            let styled = w.window().winit_window().await.is_ok();
+            drop(w);
+            ready_later(styled);
+        });
+        // Without the event loop's help it shows unstyled rather than not at all.
+        if wait.is_err() {
+            ready(false);
+        }
+    }
+
+    /// Stacks the cards up from the bottom right corner of the screen, the newest lowest. New
+    /// ones slide in from the right as they fade in, and older ones glide up to make room.
     fn place_cards(&self) {
         let Some(corner) = self.shell.card_corner() else { return };
-        let windows: Vec<CardWindow> = self.arrivals.borrow().list.iter().rev().filter_map(|a| a.window.as_ref().map(|w| w.clone_strong())).collect();
+        let animate = self.shell.animations();
+        let cards: Vec<(TransferId, CardWindow, Option<(i32, i32)>, Option<Motion>)> = self
+            .arrivals
+            .borrow()
+            .list
+            .iter()
+            .rev()
+            .filter_map(|a| a.window.as_ref().filter(|c| c.ready && !holds_back(a, c)).map(|c| (a.t.id, c.w.clone_strong(), c.at, c.motion)))
+            .collect();
         let s = corner.scale;
         let x = corner.x - ((CARD_MARGIN + CARD_WIDTH) * s).round() as i32;
         let mut bottom = corner.y - (CARD_MARGIN * s).round() as i32;
@@ -435,8 +624,10 @@ impl Controller {
         // The newest card's picture may take what the work area has left after its header,
         // buttons and margins, so even a tall photo on a short screen keeps its Close button.
         let room = (corner.y - corner.top) as f32 / s - 2.0 * CARD_MARGIN - 120.0;
+        let now = Instant::now();
+        let mut placed = Vec::with_capacity(cards.len());
         // Only the newest shows its picture: the ones above it shrink to their header and buttons.
-        for (n, w) in windows.into_iter().enumerate() {
+        for (n, (id, w, was, motion)) in cards.into_iter().enumerate() {
             w.set_compact(n > 0);
             if n == 0 {
                 w.set_hero_max(room.clamp(80.0, 340.0));
@@ -446,17 +637,129 @@ impl Controller {
             full |= n > 0 && bottom - h < corner.top + (CARD_MARGIN * s).round() as i32;
             if full {
                 let _ = w.hide();
+                placed.push((id, None, None));
                 continue;
             }
             let size = slint::PhysicalSize::new(width, h.max(1) as u32);
-            if w.window().size() != size {
+            let resized = w.window().size() != size;
+            if resized {
                 w.window().set_size(size);
             }
-            w.window().set_position(slint::PhysicalPosition::new(x, bottom - h));
-            if !w.window().is_visible() {
-                let _ = w.show();
+            let at = (x, bottom - h);
+            let shown = w.window().is_visible();
+            let motion = match (shown, was, motion) {
+                // Coming in: from the right, faded out.
+                (false, _, _) => animate.then_some(Motion { start: now, length: ENTER, dx: SLIDE_IN * s, dy: 0.0, alpha: 0.0 }),
+                // Grown or shrunk where it is (its picture arrived): it stays put at the bottom
+                // rather than sliding, still on its way in if it was.
+                (true, _, Some(m)) if resized => Some(Motion { dy: 0.0, ..m }),
+                // Moved along the stack: it glides there from where it is now.
+                (true, Some(was), m) if was != at && !resized && animate => {
+                    let (dx, dy, alpha) = m.map_or((0.0, 0.0, 1.0), |m| m.at(now));
+                    let length = if alpha < 1.0 { ENTER } else { SHIFT };
+                    Some(Motion { start: now, length, dx, dy: dy + (was.1 - at.1) as f32, alpha })
+                }
+                (true, _, m) => m,
+            };
+            let (dx, dy, alpha) = motion.map_or((0.0, 0.0, 1.0), |m| m.at(now));
+            w.window().set_position(PhysicalPosition::new(at.0 + dx.round() as i32, at.1 + dy.round() as i32));
+            if !shown {
+                // Faded out before it's seen, so it never flashes at full strength.
+                self.shell.show_card(w.window(), alpha, &mut || {
+                    let _ = w.show();
+                });
             }
+            placed.push((id, Some(at), motion));
             bottom -= h + (CARD_GAP * s).round() as i32;
+        }
+        let moving = {
+            let mut ar = self.arrivals.borrow_mut();
+            for (id, at, motion) in placed {
+                if let Some(c) = ar.list.iter_mut().find(|a| a.t.id == id).and_then(|a| a.window.as_mut()) {
+                    c.at = at;
+                    c.motion = motion;
+                }
+            }
+            ar.list.iter().any(|a| a.window.as_ref().is_some_and(|c| c.motion.is_some()))
+        };
+        if moving {
+            self.run_frames();
+        }
+    }
+
+    /// A card leaves: it fades and slides out, then its window goes.
+    fn retire(&self, c: Card) {
+        let now = Instant::now();
+        match c.at {
+            Some(at) if self.shell.animations() && c.w.window().is_visible() => {
+                let (dx, dy, alpha) = c.motion.map_or((0.0, 0.0, 1.0), |m| m.at(now));
+                let dx_out = SLIDE_OUT * c.w.window().scale_factor();
+                let from = (at.0 + dx.round() as i32, at.1 + dy.round() as i32);
+                self.arrivals.borrow_mut().leaving.push(Leaving { w: c.w, from, alpha, dx: dx_out, start: now });
+                self.run_frames();
+            }
+            _ => {
+                let _ = c.w.hide();
+            }
+        }
+    }
+
+    /// Moves the cards a frame at a time until they've all arrived where they belong.
+    fn run_frames(&self) {
+        let ar = self.arrivals.borrow();
+        if ar.frames.running() {
+            return;
+        }
+        let weak = self.weak();
+        ar.frames.start(slint::TimerMode::Repeated, FRAME, move || {
+            if let Some(c) = weak.upgrade() {
+                c.frame();
+            }
+        });
+    }
+
+    fn frame(&self) {
+        let now = Instant::now();
+        let moving: Vec<(TransferId, CardWindow, (i32, i32), Motion)> =
+            self.arrivals.borrow().list.iter().filter_map(|a| a.window.as_ref().and_then(|c| Some((a.t.id, c.w.clone_strong(), c.at?, c.motion?)))).collect();
+        let mut finished = Vec::new();
+        for (id, w, at, m) in &moving {
+            let (dx, dy, alpha) = m.at(now);
+            w.window().set_position(PhysicalPosition::new(at.0 + dx.round() as i32, at.1 + dy.round() as i32));
+            if m.alpha < 1.0 {
+                self.shell.card_alpha(w.window(), alpha);
+            }
+            if m.done(now) {
+                finished.push((*id, *m));
+            }
+        }
+        let leaving = std::mem::take(&mut self.arrivals.borrow_mut().leaving);
+        let mut still = Vec::new();
+        for l in leaving {
+            let t = (now.saturating_duration_since(l.start).as_secs_f32() / LEAVE.as_secs_f32()).min(1.0);
+            if t >= 1.0 {
+                let _ = l.w.hide();
+                continue;
+            }
+            // Ease in: it gathers speed as it goes.
+            let e = t * t;
+            l.w.window().set_position(PhysicalPosition::new(l.from.0 + (l.dx * e).round() as i32, l.from.1));
+            self.shell.card_alpha(l.w.window(), l.alpha * (1.0 - e));
+            still.push(l);
+        }
+        let mut ar = self.arrivals.borrow_mut();
+        for (id, m) in finished {
+            // Unless it set off somewhere else meanwhile.
+            if let Some(c) = ar.list.iter_mut().find(|a| a.t.id == id).and_then(|a| a.window.as_mut())
+                && c.motion == Some(m)
+            {
+                c.motion = None;
+            }
+        }
+        ar.leaving.extend(still);
+        let idle = ar.leaving.is_empty() && !ar.list.iter().any(|a| a.window.as_ref().is_some_and(|c| c.motion.is_some()));
+        if idle {
+            ar.frames.stop();
         }
     }
 
@@ -476,20 +779,11 @@ impl Controller {
         on!(on_put_away, |c, id: i32| c.put_away(id as TransferId));
         on!(on_open, |c, id: i32| c.open_arrival(id as TransferId));
         on!(on_reveal, |c, id: i32| c.reveal_arrival(id as TransferId));
+        on!(on_copy, |c, id: i32| c.copy_arrival(id as TransferId));
         on!(on_show, |c, id: i32, i: i32| c.show_arrival_item(id as TransferId, i as usize));
         on!(on_drag, |c, id: i32, i: i32| c.drag_arrival_item(id as TransferId, i as usize));
-        // The native window exists once its first event arrives: the shell styles it then.
-        use slint::winit_030::{EventResult, WinitWindowAccessor};
-        let weak = self.weak();
-        let styled = std::cell::Cell::new(false);
-        w.window().on_winit_window_event(move |win, _| {
-            if !styled.replace(true)
-                && let Some(c) = weak.upgrade()
-            {
-                c.shell.style_card(win);
-            }
-            EventResult::Propagate
-        });
+        // Its height changed after it was placed: place the cards again.
+        on!(on_resized, |c| c.place_cards());
     }
 
     // ---- actions ------------------------------------------------------------------------------
@@ -511,6 +805,7 @@ impl Controller {
         on!(on_arrival_dismiss, |c, id: i32| c.put_away(id as TransferId));
         on!(on_arrival_open_all, |c, id: i32| c.open_arrival(id as TransferId));
         on!(on_arrival_reveal, |c, id: i32| c.reveal_arrival(id as TransferId));
+        on!(on_arrival_copy, |c, id: i32| c.copy_arrival(id as TransferId));
         on!(on_arrival_save, |c, id: i32| {
             let paths = c.arrivals.borrow().list.iter().find(|a| a.t.id == id as TransferId).map(|a| a.media.clone()).unwrap_or_default();
             if paths.is_empty() {
@@ -575,20 +870,86 @@ impl Controller {
 
     /// Hides one still arriving (it carries on, in Transfers); puts away one that's finished.
     fn put_away(&self, id: TransferId) {
-        {
+        let gone = {
             let mut ar = self.arrivals.borrow_mut();
-            if let Some(i) = ar.list.iter().position(|a| a.t.id == id) {
-                if ar.list[i].t.state.is_final() {
-                    let a = ar.list.remove(i);
-                    if let Some(w) = a.window {
-                        let _ = w.hide();
-                    }
-                } else {
+            match ar.list.iter().position(|a| a.t.id == id) {
+                Some(i) if ar.list[i].t.state.is_final() => ar.list.remove(i).window,
+                Some(i) => {
                     ar.list[i].hidden = true;
+                    None
                 }
+                None => None,
             }
+        };
+        if let Some(c) = gone {
+            self.retire(c);
         }
         self.show_arrivals();
+    }
+
+    /// Puts what arrived on the clipboard, to paste into another app: the files, as if copied in
+    /// the file manager, and a lone photo as a picture too, for apps that paste pictures. The
+    /// card says "Copied", then goes.
+    fn copy_arrival(&self, id: TransferId) {
+        let Some(paths) = self.arrivals.borrow().list.iter().find(|a| a.t.id == id).map(|a| a.t.saved_to.clone()) else { return };
+        if paths.is_empty() {
+            return;
+        }
+        let photo = match paths.as_slice() {
+            [one] if one.is_file() && media_kind(&real_name(one)) == Some(Media::Photo) => Some(one.clone()),
+            _ => None,
+        };
+        let Some(photo) = photo else {
+            let ok = self.shell.copy_files(&paths, None);
+            return self.copied(id, ok);
+        };
+        // Reading a big photo takes a moment: not on the UI thread.
+        let files = paths.clone();
+        let read = std::thread::Builder::new().name("zipp-copy".into()).spawn(move || {
+            let picture = full_picture(&photo);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(c) = crate::current() {
+                    let ok = c.shell.copy_files(&files, picture.as_ref());
+                    c.copied(id, ok);
+                }
+            });
+        });
+        if read.is_err() {
+            let ok = self.shell.copy_files(&paths, None);
+            self.copied(id, ok);
+        }
+    }
+
+    /// Says on the card whether it worked: not with a toast, which would show in Zipp's window,
+    /// usually closed while a card is up.
+    fn copied(&self, id: TransferId, ok: bool) {
+        if let Some(a) = self.arrivals.borrow_mut().list.iter_mut().find(|a| a.t.id == id) {
+            a.copied = ok;
+            a.copy_failed = !ok;
+        }
+        self.show_arrivals();
+        let weak = self.weak();
+        if !ok {
+            // Back to a plain Copy after a moment, to try again.
+            slint::Timer::single_shot(COPY_FAILED_FOR, move || {
+                if let Some(c) = weak.upgrade() {
+                    let cleared = c.arrivals.borrow_mut().list.iter_mut().find(|a| a.t.id == id && a.copy_failed).map(|a| a.copy_failed = false).is_some();
+                    if cleared {
+                        c.show_arrivals();
+                    }
+                }
+            });
+            return;
+        }
+        // Long enough to see it worked; then the card has done its job.
+        slint::Timer::single_shot(COPIED_FOR, move || {
+            if let Some(c) = weak.upgrade() {
+                let still = c.arrivals.borrow().list.iter().any(|a| a.t.id == id && a.copied);
+                if still {
+                    c.put_away(id);
+                }
+            }
+        });
     }
 
     fn open_arrival(&self, id: TransferId) {
@@ -625,7 +986,7 @@ impl Controller {
             let ar = self.arrivals.borrow();
             ar.list.iter().find(|a| a.t.id == id).and_then(|a| {
                 let path = a.items.iter().filter(|it| it.image.is_some()).nth(i).map(|it| it.path.clone())?;
-                Some((path, a.window.as_ref()?.clone_strong()))
+                Some((path, a.window.as_ref()?.w.clone_strong()))
             })
         };
         let Some((path, w)) = found else { return };
@@ -673,16 +1034,33 @@ impl Controller {
 
     /// Takes every card off the screen, for quitting.
     pub(crate) fn end_arrivals(&self) {
-        let windows: Vec<CardWindow> = self.arrivals.borrow_mut().list.iter_mut().filter_map(|a| a.window.take()).collect();
+        let windows: Vec<CardWindow> = {
+            let mut ar = self.arrivals.borrow_mut();
+            ar.frames.stop();
+            let leaving: Vec<CardWindow> = ar.leaving.drain(..).map(|l| l.w).collect();
+            ar.list.iter_mut().filter_map(|a| a.window.take()).map(|c| c.w).chain(leaving).collect()
+        };
         for w in windows {
             let _ = w.hide();
         }
     }
 
-    /// Whether a card is on screen (the UI is running even with the main window closed).
+    /// Whether a card is on screen, or on its way (the UI is running even with the main window
+    /// closed).
     pub fn has_cards(&self) -> bool {
-        self.arrivals.borrow().list.iter().any(|a| a.window.is_some())
+        let ar = self.arrivals.borrow();
+        !ar.leaving.is_empty() || ar.list.iter().any(|a| a.window.is_some())
     }
+}
+
+/// A new card waits a moment (HOLD at most) before it comes in, so it comes in whole: most
+/// photos take less than that to arrive, and then it shows them rather than a progress bar that
+/// turns into a short card that then grows. One taking longer shows its progress after the wait.
+fn holds_back(a: &Arrival, c: &Card) -> bool {
+    let moving = !a.t.state.is_final();
+    // Done can come before the news that its last file landed: go by what was offered.
+    let previewing = a.t.state == TransferState::Done && a.t.photos > 0 && a.items.iter().all(|it| it.image.is_none());
+    (moving || previewing) && c.made.elapsed() < HOLD && !c.w.window().is_visible()
 }
 
 fn is_partial(path: &Path) -> bool {

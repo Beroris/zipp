@@ -22,6 +22,9 @@ export global Theme {
     out property <color> surface: dark ? #121212 : #fcfcfc;
     // Panels that float or sit in the page: sheets, menus, setting groups.
     out property <color> card: dark ? #181818 : #ffffff;
+    // A card in a window of its own, over whatever is on the desktop: darker than a panel, so it
+    // doesn't sit there as a grey slab.
+    out property <color> popup: dark ? #0f0f0f : #ffffff;
     // One step deeper, for a sunken area inside a panel (the check code).
     out property <color> well: dark ? #0e0e0e : #f4f4f4;
     // Icon tiles and other quiet fills.

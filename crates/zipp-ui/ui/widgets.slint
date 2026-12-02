@@ -1,0 +1,611 @@
+// Small building blocks, drawn to the app's own look rather than any stock style.
+
+import { Theme, Icons, Modal } from "theme.slint";
+
+export component Icon inherits Path {
+    in property <string> d;
+    in property <color> color: Theme.text;
+    in property <length> size: 16px;
+    // In grid units: 2 is about 1.35px at 16px.
+    in property <length> weight: 2px;
+    width: size;
+    height: size;
+    commands: d;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: color;
+    stroke-width: weight;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+}
+
+// Drawn 3px outside its control, so it shows on an orange button too.
+export component FocusRing inherits Rectangle {
+    in property <bool> show;
+    border-width: show ? 2px : 0px;
+    border-color: Theme.accent;
+    background: transparent;
+}
+
+// What floats over the page: pills, sheets, menus and the device panel. Flat grey with a hairline
+// rim and a soft shadow.
+export component Panel inherits Rectangle {
+    in property <bool> lifted: true;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.edge;
+    border-radius: Theme.radius;
+    drop-shadow-blur: lifted ? Theme.shadow-blur : 0px;
+    drop-shadow-offset-y: lifted ? Theme.shadow-y : 0px;
+    drop-shadow-color: lifted ? Theme.shadow : transparent;
+}
+
+// A small uppercase heading, as in a panel ("This device"), with optional words on the right.
+export component Caps inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> aside;
+    in property <color> aside-color: Theme.tertiary;
+    spacing: 8px;
+    Text {
+        text: root.text;
+        color: Theme.secondary;
+        font-size: 12px;
+        font-weight: 500;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    if root.aside != "": Text {
+        text: root.aside;
+        color: root.aside-color;
+        font-size: Theme.tiny;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        overflow: elide;
+    }
+}
+
+// A button: a small rounded rectangle. kind: 0 outlined, 1 primary (the orange), 2 danger, 3 quiet
+// (no rim until hovered).
+export component Button inherits Rectangle {
+    // In a dialog or sheet: it keeps taking the keyboard while the page behind doesn't (Modal).
+    in property <bool> modal;
+    in property <string> text;
+    in property <string> icon;
+    in property <int> kind: 0;
+    in property <bool> enabled: true;
+    in property <string> tip;
+    in property <length> font-size: Theme.touch ? 15px : 13px;
+    callback clicked;
+    public function focus-me() { fs.focus(); }
+    forward-focus: fs;
+    property <bool> keyed;
+    height: Theme.row;
+    min-width: lay.preferred-width;
+    // As wide as its label: spare room in a row goes to the text beside it, not the button.
+    max-width: lay.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-control;
+    accessible-role: button;
+    accessible-label: text != "" ? text : tip;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    // A primary button that can't be pressed goes grey: orange always means it can be.
+    property <color> ink: kind == 1 ? (enabled ? Theme.on-primary : Theme.tertiary) : kind == 2 ? Theme.danger : Theme.text;
+    background: kind == 1 && !enabled ? Theme.soft : kind == 1 ? (ta.pressed ? Theme.primary.mix(Theme.background, 0.8) : ta.has-hover ? Theme.primary.mix(Theme.background, 0.9) : Theme.primary)
+        : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : kind == 0 ? Theme.control : transparent;
+    border-width: kind == 0 || kind == 2 ? 1px : 0px;
+    border-color: kind == 2 ? Theme.danger.with-alpha(0.4) : Theme.edge;
+    opacity: enabled || kind == 1 ? 1 : 0.45;
+    animate background { duration: Theme.quick; }
+    lay := HorizontalLayout {
+        padding-left: text == "" ? 7px : icon != "" ? (Theme.touch ? 14px : 10px) : (Theme.touch ? 18px : 12px);
+        padding-right: text == "" ? 7px : Theme.touch ? 18px : 12px;
+        spacing: 6px;
+        alignment: center;
+        if icon != "": Icon {
+            d: icon;
+            color: ink;
+            size: Theme.touch ? 18px : 16px;
+            weight: kind == 1 ? 2.25px : 2px;
+            y: (parent.height - self.height) / 2;
+        }
+        if text != "": Text {
+            text: root.text;
+            color: ink;
+            font-size: root.font-size;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); root.clicked(); }
+    }
+    fs := FocusScope {
+        // The touch area takes clicks; a focus scope on top would swallow the first one to take focus.
+        focus-on-click: false;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
+        enabled: root.enabled && (!Modal.open || root.modal);
+        key-pressed(e) => {
+            // A control behind a dialog keeps the focus it had, but not its keys.
+            if !self.enabled { return reject; }
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    if tip != "" && ta.has-hover: Tooltip { Text { text: tip; color: Theme.text; font-size: Theme.small; } }
+}
+
+// A square button with just an icon. `outlined` gives it a hairline rim, for one that stands alone.
+export component IconButton inherits Rectangle {
+    // In a dialog or sheet: it keeps taking the keyboard while the page behind doesn't (Modal).
+    in property <bool> modal;
+    in property <string> icon;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    in property <bool> outlined: false;
+    in property <color> ink: Theme.secondary;
+    in property <length> size: Theme.touch ? 36px : 28px;
+    in property <length> icon-size: Theme.touch ? 19px : 16px;
+    callback clicked;
+    forward-focus: fs;
+    property <bool> keyed;
+    width: size;
+    height: size;
+    border-radius: Theme.radius-control;
+    accessible-role: button;
+    accessible-label: tip;
+    accessible-action-default => { if enabled { clicked(); } }
+    background: active ? Theme.hover : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    border-width: outlined ? 1px : 0px;
+    border-color: Theme.edge;
+    opacity: enabled ? 1 : 0.4;
+    animate background { duration: Theme.quick; }
+    Icon {
+        d: icon;
+        color: active || (ta.has-hover && !Theme.touch) ? Theme.text : root.ink;
+        size: root.icon-size;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        // The touch area takes clicks; a focus scope on top would swallow the first one to take focus.
+        focus-on-click: false;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
+        enabled: root.enabled && (!Modal.open || root.modal);
+        key-pressed(e) => {
+            // A control behind a dialog keeps the focus it had, but not its keys.
+            if !self.enabled { return reject; }
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    if tip != "" && ta.has-hover: Tooltip { Text { text: tip; color: Theme.text; font-size: Theme.small; } }
+}
+
+export component Toggle inherits Rectangle {
+    // In a dialog or sheet: it keeps taking the keyboard while the page behind doesn't (Modal).
+    in property <bool> modal;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(bool);
+    forward-focus: fs;
+    property <bool> keyed;
+    width: Theme.touch ? 44px : 38px;
+    height: Theme.touch ? 26px : 22px;
+    border-radius: self.height / 2;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-label: label;
+    accessible-action-default => { if enabled { checked = !checked; toggled(checked); } }
+    background: checked ? Theme.accent : Theme.dark ? Theme.raised : #d4d4d4;
+    border-width: checked ? 0px : 1px;
+    border-color: Theme.edge;
+    opacity: enabled ? 1 : 0.45;
+    animate background { duration: Theme.calm; }
+    knob := Rectangle {
+        property <length> gap: 3px;
+        width: root.height - 2 * self.gap;
+        height: self.width;
+        border-radius: self.width / 2;
+        y: self.gap;
+        x: root.checked ? root.width - self.width - self.gap : self.gap;
+        background: Theme.knob;
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #0000004d;
+        animate x { duration: Theme.calm; easing: ease-out; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); root.checked = !root.checked; root.toggled(root.checked); }
+    }
+    fs := FocusScope {
+        // The touch area takes clicks; a focus scope on top would swallow the first one to take focus.
+        focus-on-click: false;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
+        enabled: root.enabled && (!Modal.open || root.modal);
+        key-pressed(e) => {
+            // A control behind a dialog keeps the focus it had, but not its keys.
+            if !self.enabled { return reject; }
+            if e.text == " " || e.text == Key.Return { root.checked = !root.checked; root.toggled(root.checked); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+}
+
+// A choice of a few options side by side, the chosen one lit.
+export component Segmented inherits Rectangle {
+    // In a dialog or sheet: it keeps taking the keyboard while the page behind doesn't (Modal).
+    in property <bool> modal;
+    in property <[string]> options;
+    in-out property <int> selected;
+    in property <string> label;
+    callback changed(int);
+    forward-focus: fs;
+    property <bool> keyed;
+    height: Theme.touch ? 38px : 30px;
+    border-radius: Theme.radius-control;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: Theme.edge;
+    accessible-role: tab-list;
+    accessible-label: label;
+    min-width: lay.preferred-width;
+    // As wide as its options: spare room in a row goes to the text beside it.
+    max-width: lay.preferred-width;
+    horizontal-stretch: 0;
+    lay := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for o[i] in root.options: Rectangle {
+            border-radius: Theme.radius-control - 2px;
+            background: i == root.selected ? Theme.raised : ota.has-hover && !Theme.touch ? Theme.hover : transparent;
+            accessible-role: tab;
+            accessible-label: o;
+            accessible-item-selected: i == root.selected;
+            accessible-action-default => { root.selected = i; root.changed(i); }
+            animate background { duration: Theme.quick; }
+            HorizontalLayout {
+                padding-left: 11px;
+                padding-right: 11px;
+                Text {
+                    text: o;
+                    color: i == root.selected ? Theme.text : Theme.secondary;
+                    font-size: Theme.small;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+            ota := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { fs.focus(); root.selected = i; root.changed(i); }
+            }
+        }
+    }
+    fs := FocusScope {
+        // The touch area takes clicks; a focus scope on top would swallow the first one to take focus.
+        focus-on-click: false;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
+        enabled: !Modal.open || root.modal;
+        key-pressed(e) => {
+            // A control behind a dialog keeps the focus it had, but not its keys.
+            if !self.enabled { return reject; }
+            if e.text == Key.LeftArrow && root.selected > 0 { root.selected -= 1; root.changed(root.selected); return accept; }
+            if e.text == Key.RightArrow && root.selected < root.options.length - 1 { root.selected += 1; root.changed(root.selected); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+}
+
+// A panel that sits in the page rather than over it: flat grey with a rim, no shadow.
+export component Card inherits Panel {
+    lifted: false;
+}
+
+// A small tag beside a name ("Mine").
+export component Badge inherits Rectangle {
+    in property <string> text;
+    // 0 neutral, 1 accent, 2 warning, 3 danger, 4 good
+    in property <int> kind;
+    property <color> ink: kind == 1 ? Theme.accent-text : kind == 2 ? Theme.warning : kind == 3 ? Theme.danger : kind == 4 ? Theme.good : Theme.secondary;
+    height: 18px;
+    width: t.preferred-width + 12px;
+    border-radius: 5px;
+    background: kind == 0 ? Theme.soft : ink.with-alpha(0.12);
+    border-width: kind == 0 ? 1px : 0px;
+    border-color: Theme.divider;
+    t := Text {
+        text: root.text;
+        color: root.ink;
+        font-size: 10.5px;
+        font-weight: 500;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+// A thin progress line in the orange. `stitch` marks its head with a short upright bar.
+export component Meter inherits Rectangle {
+    in property <float> value;
+    in property <color> ink: Theme.meter(value);
+    in property <bool> stitch: false;
+    height: 16px;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.track;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.value, 0, 1);
+            border-radius: 2px;
+            background: root.ink;
+            animate width { duration: Theme.calm; }
+        }
+    }
+    if root.stitch: Rectangle {
+        x: parent.width * clamp(root.value, 0, 1) - 1.5px;
+        y: 0;
+        width: 3px;
+        height: parent.height;
+        border-radius: 1.5px;
+        background: root.ink;
+        animate x { duration: Theme.calm; }
+    }
+}
+
+export component Label inherits Text {
+    color: Theme.secondary;
+    font-size: Theme.small;
+    vertical-alignment: center;
+}
+
+// A page's large title, with an optional line under it.
+export component PageTitle inherits VerticalLayout {
+    in property <string> text;
+    in property <string> sub;
+    spacing: Theme.touch ? 2px : 4px;
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.title;
+        font-weight: 600;
+        letter-spacing: Theme.title-spacing;
+    }
+    if root.sub != "": Text {
+        text: root.sub;
+        color: Theme.secondary;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+}
+
+// A settings line: what it is, a sentence about it, and its control on the right. Placed by hand,
+// not in a row layout: a row layout measures wrapped words at their one-line width, and the line
+// came out too short for them.
+export component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    property <length> pad: 18px;
+    property <length> gap: 16px;
+    height: max(56px, max(words.preferred-height, ctl.preferred-height) + 20px);
+    words := VerticalLayout {
+        x: root.pad;
+        width: max(60px, root.width - 2 * root.pad - root.gap - ctl.width);
+        height: self.preferred-height;
+        y: (root.height - self.height) / 2;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: Theme.body;
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+        if root.description != "": Text {
+            text: root.description;
+            color: Theme.secondary;
+            font-size: Theme.small;
+            wrap: word-wrap;
+        }
+    }
+    ctl := VerticalLayout {
+        width: self.preferred-width;
+        height: root.height;
+        x: root.width - root.pad - self.width;
+        alignment: center;
+        @children
+    }
+}
+
+// A setting whose control is too wide to sit beside its words in a narrow window (a phone):
+// the control goes underneath, as wide as the row.
+export component StackedRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> description;
+    padding-left: 18px;
+    padding-right: 18px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    spacing: 10px;
+    VerticalLayout {
+        spacing: 2px;
+        Text { text: root.title; color: Theme.text; font-size: Theme.body; font-weight: 500; wrap: word-wrap; }
+        if root.description != "": Text { text: root.description; color: Theme.secondary; font-size: Theme.small; wrap: word-wrap; }
+    }
+    @children
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+// A one-line text field. `committed` fires on Enter and when focus leaves after a change.
+export component TextField inherits Rectangle {
+    // In a dialog or sheet: it keeps taking the keyboard while the page behind doesn't (Modal).
+    in property <bool> modal;
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    callback committed(string);
+    // Enter pressed, only (`committed` also comes when the field loses focus with a change).
+    callback accepted(string);
+    callback edited(string);
+    public function focus-input() { input.focus(); input.select-all(); }
+    forward-focus: input;
+    property <bool> dirty;
+    height: Theme.row + 2px;
+    border-radius: Theme.radius-control;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent.with-alpha(0.7) : Theme.edge;
+    animate border-color { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Rectangle {
+            input := TextInput {
+                text <=> root.text;
+                enabled: root.enabled && (!Modal.open || root.modal);
+                color: Theme.text;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent-fill;
+                selection-foreground-color: Theme.text;
+                accessible-label: root.placeholder;
+                edited => { root.dirty = true; root.edited(self.text); }
+                accepted => { root.dirty = false; root.committed(self.text); root.accepted(self.text); }
+                changed has-focus => {
+                    if !self.has-focus && root.dirty { root.dirty = false; root.committed(self.text); }
+                }
+            }
+            if root.text == "": Text {
+                text: root.placeholder;
+                color: Theme.tertiary;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                // Just clear of the text cursor, which sits at the very start.
+                x: 2px;
+                width: parent.width - 2px;
+            }
+        }
+    }
+}
+
+// An icon on a small rounded tile. `outlined` draws just a rim instead, for something quieter
+// (offline).
+export component Disc inherits Rectangle {
+    in property <string> icon;
+    in property <length> size: 40px;
+    in property <bool> outlined;
+    in property <color> ink: outlined ? Theme.tertiary : Theme.text;
+    // On a grey panel, a step lighter so the disc still shows.
+    in property <bool> on-panel;
+    width: size;
+    height: size;
+    border-radius: Math.round(size * 0.27 / 1px) * 1px;
+    background: outlined ? transparent : on-panel ? Theme.raised : Theme.soft;
+    border-width: 1px;
+    border-color: outlined ? Theme.edge : Theme.divider;
+    Icon { d: root.icon; size: Math.round(root.size * 0.45 / 1px) * 1px; color: root.ink; }
+}
+
+export component EmptyState inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> text;
+    alignment: center;
+    spacing: 0px;
+    padding: 24px;
+    HorizontalLayout {
+        alignment: center;
+        Disc { icon: root.icon; size: 44px; }
+    }
+    Rectangle { height: 12px; }
+    Text { text: root.title; color: Theme.text; font-size: Theme.heading; font-weight: 600; horizontal-alignment: center; }
+    Rectangle { height: 6px; }
+    Text { text: root.text; color: Theme.secondary; font-size: Theme.touch ? 14px : 13px; horizontal-alignment: center; wrap: word-wrap; }
+    Rectangle { height: 14px; }
+    @children
+}
+
+// A line in a menu.
+export component MenuItem inherits Rectangle {
+    // In a dialog or sheet: it keeps taking the keyboard while the page behind doesn't (Modal).
+    in property <bool> modal;
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> danger;
+    // A choice among several: a dot marks the chosen one.
+    in property <bool> choice;
+    in property <bool> chosen;
+    callback clicked;
+    // Whether focus came by Tab, so the item lights up for the keyboard but not after a click.
+    property <bool> keyed;
+    height: Theme.touch ? 44px : 30px;
+    border-radius: Theme.radius-control - 1px;
+    background: (ta.has-hover || (fs.has-focus && keyed)) && enabled ? Theme.hover : transparent;
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checkable: choice;
+    accessible-checked: chosen;
+    accessible-action-default => { if enabled { clicked(); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        if root.choice: Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: root.chosen ? Theme.text : transparent;
+        }
+        if root.icon != "": Icon { d: root.icon; color: root.danger ? Theme.danger : Theme.secondary; y: (parent.height - self.height) / 2; }
+        Text {
+            text: root.text;
+            color: root.danger ? Theme.danger : root.choice && !root.chosen ? Theme.secondary : Theme.text;
+            font-size: Theme.touch ? 15px : 13px;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
+        enabled: root.enabled && (!Modal.open || root.modal);
+        key-pressed(e) => {
+            // A control behind a dialog keeps the focus it had, but not its keys.
+            if !self.enabled { return reject; }
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+}

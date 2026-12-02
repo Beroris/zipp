@@ -1,0 +1,25 @@
+[package]
+name = "zipp-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Zipp on the command line: send, receive and share without a window, for servers and SSH."
+
+# Installed as "zipp". Named apart from the Windows app's zipp.exe and the desktop app so a
+# workspace build doesn't put two programs at one path.
+[[bin]]
+name = "zipp-cli"
+path = "src/main.rs"
+
+[dependencies]
+zipp-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ring.workspace = true
+qrcode = { version = "0.14", default-features = false }
+ctrlc = "3.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

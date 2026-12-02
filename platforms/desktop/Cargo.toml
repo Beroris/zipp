@@ -1,0 +1,22 @@
+[package]
+name = "zipp-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Zipp for macOS and Linux: the window, single instance and the desktop integration."
+
+# Named apart from the Windows app's zipp.exe so a workspace build doesn't put two programs at
+# one path. Packaging names it "Zipp" (macOS) or "zipp" (Linux).
+[[bin]]
+name = "zipp-desktop"
+path = "src/main.rs"
+
+[target.'cfg(unix)'.dependencies]
+zipp-core.workspace = true
+zipp-ui.workspace = true
+slint.workspace = true
+libc = "0.2"
+rfd = "0.15"
+notify-rust = "4"

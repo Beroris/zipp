@@ -1,0 +1,573 @@
+import { Theme, Icons, Modal } from "theme.slint";
+import { App, DeviceRow } from "state.slint";
+import { Icon, Button, IconButton, Card, Badge, EmptyState, Panel, Caps, Disc, MenuItem, Divider, FocusRing } from "widgets.slint";
+import { ScrollView } from "table.slint";
+
+export global Kinds {
+    public pure function icon(kind: int) -> string {
+        return kind == 1 ? Icons.desktop : kind == 2 ? Icons.laptop : kind == 3 ? Icons.phone : kind == 4 ? Icons.tablet : Icons.unknown;
+    }
+}
+
+// Who may send here, as a short menu. Changing it saves straight away.
+export component ReceiveChoices inherits VerticalLayout {
+    callback picked();
+    padding: 6px;
+    spacing: 2px;
+    Caps { text: "Receive from"; padding-left: 10px; padding-right: 10px; padding-top: 6px; padding-bottom: 4px; }
+    for o[i] in ["Everyone", "My devices", "Nobody"]: MenuItem {
+        text: o;
+        choice: true;
+        chosen: App.set-receive-mode == i;
+        clicked => {
+            App.set-receive-mode = i;
+            App.settings-changed();
+            root.picked();
+        }
+    }
+}
+
+// One of the buttons beside a device: quiet until the pointer is over it.
+component GroupButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    callback clicked;
+    // Whether focus came by Tab, so the ring shows for the keyboard but not after a click.
+    property <bool> keyed;
+    height: 28px;
+    width: self.text == "" ? 28px : lay.preferred-width;
+    border-radius: Theme.radius-control;
+    background: ta.has-hover && enabled ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: text != "" ? text : tip;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    animate background { duration: Theme.quick; }
+    lay := HorizontalLayout {
+        padding-left: root.text == "" ? 0px : 8px;
+        padding-right: root.text == "" ? 0px : 9px;
+        spacing: 6px;
+        alignment: center;
+        Icon { d: root.icon; size: 16px; color: !root.enabled ? Theme.tertiary.with-alpha(0.6) : ta.has-hover ? Theme.text : Theme.tertiary; y: (parent.height - self.height) / 2; }
+        if root.text != "": Text { text: root.text; color: !root.enabled ? Theme.tertiary : ta.has-hover ? Theme.text : Theme.secondary; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
+        enabled: root.enabled && !Modal.open;
+        key-pressed(e) => {
+            // A control behind a dialog keeps the focus it had, but not its keys.
+            if !self.enabled { return reject; }
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    if tip != "" && ta.has-hover: Tooltip { Text { text: root.tip; color: Theme.text; font-size: Theme.small; } }
+}
+
+// A device in the list: a line between hairlines. `wide` (a computer) puts its actions in a pill
+// on the right; on a phone a tap on the line asks what to send.
+component DeviceLine inherits Rectangle {
+    in property <DeviceRow> d;
+    in property <bool> wide;
+    // The actions' names beside their icons, where there's room.
+    in property <bool> labelled: true;
+    property <bool> staged: App.staged-count > 0;
+    property <bool> tappable: d.reachable && (staged || Theme.touch);
+    height: wide ? 56px : 70px;
+    accessible-role: list-item;
+    accessible-label: d.name;
+    accessible-description: d.online ? "Online" : d.detail;
+
+    Rectangle {
+        x: -8px;
+        width: parent.width + 16px;
+        y: 1px;
+        height: parent.height - 2px;
+        border-radius: Theme.radius-small;
+        background: root.tappable && (ta.pressed || (ta.has-hover && !Theme.touch)) ? Theme.hover : transparent;
+        animate background { duration: Theme.quick; }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+
+    // With files waiting, the whole line sends them. On a phone a tap on it asks what to send:
+    // photos, the camera, files or a folder.
+    ta := TouchArea {
+        enabled: root.tappable;
+        mouse-cursor: root.tappable ? pointer : default;
+        clicked => {
+            if root.staged { App.send-staged(root.d.id); } else { App.send-any(root.d.id); }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 0px;
+        padding-right: 0px;
+        spacing: 12px;
+        Disc {
+            icon: Kinds.icon(root.d.kind);
+            size: root.wide ? 34px : 40px;
+            outlined: !root.d.online;
+            y: (parent.height - self.height) / 2;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.d.name;
+                    color: root.d.online ? Theme.text : Theme.secondary;
+                    font-size: root.wide ? 13.5px : 15px;
+                    font-weight: 500;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if root.d.trusted: Badge { text: "Mine"; y: (parent.height - self.height) / 2; }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                if root.d.online: Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3px;
+                    background: Theme.good;
+                }
+                Text {
+                    text: root.d.online ? (root.d.detail != "" ? "Online · " + root.d.detail : "Online") : root.d.detail;
+                    color: Theme.secondary;
+                    font-size: 12px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+        if root.staged && root.d.reachable: Button {
+            text: "Send here";
+            icon: Icons.send;
+            kind: 0;
+            y: (parent.height - self.height) / 2;
+            clicked => { App.send-staged(root.d.id); }
+        }
+        if !root.staged && root.wide: Rectangle {
+            height: 28px;
+            width: grp.preferred-width;
+            y: (parent.height - self.height) / 2;
+            grp := HorizontalLayout {
+                spacing: 2px;
+                GroupButton { icon: Icons.file; text: root.labelled ? "Files" : ""; tip: "Send files"; enabled: root.d.reachable; clicked => { App.send-files(root.d.id); } }
+                GroupButton { icon: Icons.folder; text: root.labelled ? "Folder" : ""; tip: "Send a folder"; enabled: root.d.reachable; clicked => { App.send-folder(root.d.id); } }
+                GroupButton { icon: Icons.clipboard; text: root.labelled ? "Clipboard" : ""; tip: "Send copied files"; enabled: root.d.reachable; clicked => { App.send-clipboard(root.d.id); } }
+                GroupButton { icon: Icons.more; tip: "More"; clicked => { menu.show(); } }
+            }
+        }
+        if !root.staged && !root.wide: IconButton {
+            icon: Icons.more;
+            tip: "More";
+            ink: Theme.tertiary;
+            y: (parent.height - self.height) / 2;
+            clicked => { menu.show(); }
+        }
+    }
+    menu := PopupWindow {
+        x: root.width - 248px;
+        y: root.height - 6px;
+        width: 240px;
+        close-policy: close-on-click-outside;
+        Panel {
+            border-radius: Theme.touch ? 20px : Theme.radius-menu;
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                // A device becomes one of yours from the other side: when it sends here, the request
+                // asks whose it is.
+                if !root.d.trusted: HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 6px;
+                    padding-bottom: 2px;
+                    Text {
+                        text: "To make this one of your devices, send something from it to this one and turn on \"Mark as mine\".";
+                        color: Theme.secondary;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.d.trusted: MenuItem {
+                    icon: Icons.trash;
+                    text: "Not my device";
+                    danger: true;
+                    clicked => { App.forget(root.d.id); menu.close(); }
+                }
+                Rectangle {
+                    height: 28px;
+                    Text {
+                        x: 10px;
+                        text: "ID " + root.d.short-id;
+                        color: Theme.tertiary;
+                        font-size: Theme.tiny;
+                        letter-spacing: 0.5px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A key and its value in a panel, under a hairline.
+component Pair inherits Rectangle {
+    in property <string> key;
+    in property <string> value;
+    in property <string> icon;
+    in property <bool> spaced;
+    // Opens something: a chevron on the right, and the whole line answers a tap.
+    in property <bool> link;
+    callback clicked;
+    height: 40px;
+    accessible-role: button;
+    accessible-label: key + " " + value;
+    accessible-enabled: link;
+    accessible-action-default => { if link { clicked(); } }
+    Rectangle { y: 0; height: 1px; background: Theme.divider; }
+    HorizontalLayout {
+        spacing: 7px;
+        Text { text: root.key; width: 92px; color: Theme.secondary; font-size: 13px; vertical-alignment: center; }
+        if root.icon != "": Icon { d: root.icon; size: 15px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+        Text {
+            text: root.value;
+            color: Theme.text;
+            font-size: 13px;
+            letter-spacing: root.spaced ? 0.6px : 0px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.link: Icon { d: Icons.chevron-right; size: 15px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
+    }
+    if root.link: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// This device, in a panel under the list on a phone.
+component ThisDevice inherits Panel {
+    border-radius: Theme.radius;
+    height: lay.preferred-height;
+    lay := VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 16px;
+        padding-bottom: 6px;
+        spacing: 0px;
+        Caps { text: "This device"; padding-bottom: 10px; }
+        Pair { key: "Name"; value: App.device-name; }
+        Pair { key: "ID"; value: App.device-short-id; spaced: true; }
+        recv := Pair {
+            key: "Receiving";
+            icon: Icons.shield-check;
+            value: App.set-receive-mode == 0 ? "From everyone" : App.set-receive-mode == 1 ? "From my devices" : "Nobody";
+            link: true;
+            clicked => { choices.show(); }
+        }
+        Pair { key: "My code"; icon: Icons.qr; value: "Show a QR code"; link: true; clicked => { App.open-code(0); } }
+    }
+    choices := PopupWindow {
+        x: root.width - 228px;
+        y: recv.y - 120px;
+        width: 220px;
+        close-policy: close-on-click-outside;
+        Panel {
+            border-radius: Theme.radius-menu;
+            ReceiveChoices { picked => { choices.close(); } }
+        }
+    }
+}
+
+// What's waiting to be sent, above the list.
+component Staged inherits Card {
+    property <bool> roomy: self.width > 440px;
+    height: 58px;
+    border-radius: Theme.radius;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 12px;
+        Disc { icon: App.staged-link ? Icons.link : Icons.send; size: 38px; on-panel: true; y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 0px;
+            horizontal-stretch: 1;
+            Text { text: App.staged-link ? "Open on another device" : "Ready to send"; color: Theme.secondary; font-size: Theme.small; }
+            Text { text: App.staged-title; color: Theme.text; font-size: Theme.body; font-weight: 500; overflow: elide; }
+        }
+        if root.roomy && !App.staged-link: Button { text: "Share as a link"; icon: Icons.link; y: (parent.height - self.height) / 2; clicked => { App.share-staged(); } }
+        if !root.roomy && !App.staged-link: IconButton { icon: Icons.link; tip: "Share as a link"; outlined: true; y: (parent.height - self.height) / 2; clicked => { App.share-staged(); } }
+        Button { text: "Clear"; kind: 3; y: (parent.height - self.height) / 2; clicked => { App.clear-staged(); } }
+    }
+}
+
+// Under the devices: drop files anywhere on the window, or pick them.
+component DropZone inherits VerticalLayout {
+    padding-top: 16px;
+    Rectangle {
+        height: lay.preferred-height;
+        border-radius: Theme.radius;
+        background: Theme.well;
+        border-width: 1px;
+        border-color: Theme.divider;
+        lay := HorizontalLayout {
+            padding: 14px;
+            padding-left: 16px;
+            spacing: 14px;
+            VerticalLayout { alignment: center; Disc { icon: Icons.tray-down; size: 36px; } }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text { text: "Drop files to send"; color: Theme.text; font-size: 13px; font-weight: 500; overflow: elide; }
+            }
+            VerticalLayout { alignment: center; Button { text: "Choose files"; kind: 1; clicked => { App.choose-files(); } } }
+        }
+    }
+}
+// This device, at the foot of a computer's sidebar: its name and ID, and who may send to it.
+export component ThisDeviceCard inherits Rectangle {
+    height: lay.preferred-height;
+    border-radius: Theme.radius-small + 2px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.divider;
+    lay := VerticalLayout {
+        padding: 4px;
+        spacing: 0px;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 7px;
+            padding-bottom: 7px;
+            spacing: 10px;
+            Icon { d: Icons.desktop; size: 16px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+            VerticalLayout {
+                spacing: 0px;
+                horizontal-stretch: 1;
+                Text { text: App.device-name; color: Theme.text; font-size: 13px; font-weight: 500; overflow: elide; }
+                Text { text: App.device-short-id; color: Theme.secondary; font-size: 11.5px; letter-spacing: 0.4px; }
+            }
+        }
+        recv := Rectangle {
+            height: 30px;
+            // Whether focus came by Tab, so the ring shows for the keyboard only.
+            property <bool> keyed;
+            border-radius: Theme.radius-control;
+            background: rta.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: App.status-line;
+            accessible-description: "Who may send to this device";
+            accessible-action-default => { choices.show(); }
+            animate background { duration: Theme.quick; }
+            rl := HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 10px;
+                // The same 16px column as the device icon above, the dot in its middle.
+                Rectangle {
+                    width: 16px;
+                    Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: App.set-receive-mode == 2 ? Theme.tertiary : Theme.good;
+                    }
+                }
+                Text { text: App.status-line; color: Theme.secondary; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Icon { d: Icons.chevron-down; size: 14px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
+            }
+            rta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { choices.show(); }
+            }
+            rfs := FocusScope {
+                focus-on-click: false;
+                enabled: !Modal.open;
+                focus-gained(r) => { recv.keyed = r == FocusReason.tab-navigation; }
+                key-pressed(e) => {
+                    // A control behind a dialog keeps the focus it had, but not its keys.
+                    if !self.enabled { return reject; }
+                    if e.text == Key.Return || e.text == " " { choices.show(); return accept; }
+                    reject
+                }
+            }
+            FocusRing { show: rfs.has-focus && recv.keyed; border-radius: recv.border-radius + 3px; x: -3px; y: -3px; width: recv.width + 6px; height: recv.height + 6px; }
+        }
+    }
+    choices := PopupWindow {
+        x: 0;
+        y: -132px;
+        width: root.width;
+        close-policy: close-on-click-outside;
+        Panel {
+            border-radius: Theme.radius-menu;
+            ReceiveChoices { picked => { choices.close(); } }
+        }
+    }
+}
+
+export component SendPage inherits Rectangle {
+    // A computer's window: actions beside each device, and a place to drop files under them. A
+    // phone (or a narrow window): bigger lines, and this device in a panel under them.
+    property <bool> wide: !Theme.touch;
+    // Room for the actions' names beside each device.
+    property <bool> roomy: self.width >= 600px;
+    property <string> online: App.online-count == 0 ? "No devices online yet" : App.online-count + " of " + App.devices.length + " online";
+
+    if root.wide: VerticalLayout {
+        padding-left: Theme.gutter;
+        padding-right: Theme.gutter - 8px;
+        padding-top: 22px;
+        spacing: 0px;
+        HorizontalLayout {
+            padding-right: 8px;
+            spacing: 6px;
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text { text: "Send"; color: Theme.text; font-size: Theme.title; font-weight: 600; letter-spacing: Theme.title-spacing; }
+                Text {
+                    text: App.staged-count > 0 ? "Pick a device to send to." : root.online;
+                    color: Theme.secondary;
+                    font-size: 12.5px;
+                    overflow: elide;
+                }
+            }
+            IconButton { icon: Icons.refresh; tip: "Look again (F5)"; outlined: true; ink: Theme.secondary; y: (parent.height - self.height) / 2; clicked => { App.refresh(); } }
+            Button { text: root.roomy ? "Show code" : ""; tip: "Show this device's code"; icon: Icons.qr; y: (parent.height - self.height) / 2; clicked => { App.open-code(0); } }
+            Button { text: "Add device"; icon: Icons.plus; tip: "Add a device by its address"; y: (parent.height - self.height) / 2; clicked => { App.address-open = true; } }
+        }
+        Rectangle { height: 20px; }
+        if App.staged-count > 0: VerticalLayout {
+            padding-right: 8px;
+            padding-bottom: 12px;
+            Staged { }
+        }
+        if App.devices.length > 0: ScrollView {
+            VerticalLayout {
+                alignment: start;
+                padding-right: 8px;
+                padding-bottom: 24px;
+                spacing: 0px;
+                Divider { }
+                for d in App.devices: DeviceLine { d: d; wide: true; labelled: root.roomy; }
+                if App.staged-count == 0: DropZone { }
+            }
+        }
+        if App.devices.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            padding-bottom: 60px;
+            EmptyState {
+                icon: Icons.wifi;
+                title: "Looking for devices";
+                text: "Open Zipp on the other device, on the same network.\nIf it doesn't appear, add it by its address.";
+            }
+        }
+    }
+
+    if !root.wide: VerticalLayout {
+        padding-left: Theme.gutter;
+        padding-right: Theme.gutter - 6px;
+        padding-top: Theme.touch ? 22px : 16px;
+        spacing: 0px;
+        HorizontalLayout {
+            padding-right: 6px;
+            height: 44px;
+            Text {
+                text: "Send";
+                color: Theme.text;
+                font-size: Theme.title;
+                font-weight: 400;
+                letter-spacing: Theme.title-spacing;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            // Scan (where there's a camera) and refresh, in one pill.
+            Panel {
+                width: pill.preferred-width;
+                height: 40px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 20px;
+                pill := HorizontalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+                    if App.can-scan: IconButton { icon: Icons.scan; tip: "Scan a code"; size: 32px; icon-size: 17px; ink: Theme.text; clicked => { App.scan(); } }
+                    if App.can-scan: Rectangle { width: 1px; height: 18px; y: (parent.height - self.height) / 2; background: Theme.divider; }
+                    IconButton { icon: Icons.refresh; tip: "Look again"; size: 32px; icon-size: 17px; ink: Theme.text; clicked => { App.refresh(); } }
+                }
+            }
+        }
+        Rectangle { height: 20px; }
+        if App.staged-count > 0: VerticalLayout {
+            padding-right: 6px;
+            padding-bottom: 14px;
+            Staged { }
+        }
+        Caps {
+            text: "Nearby";
+            aside: App.online-count + " online";
+            padding-right: 6px;
+            padding-bottom: 6px;
+        }
+        ScrollView {
+            VerticalLayout {
+                alignment: start;
+                padding-right: 6px;
+                padding-bottom: 16px + App.bottom-space;
+                spacing: 0px;
+                for d in App.devices: DeviceLine { d: d; wide: false; }
+                if App.devices.length == 0: Text {
+                    text: "Looking for devices. Open Zipp on the other one, on the same network.";
+                    color: Theme.secondary;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                    height: self.preferred-height + 28px;
+                    vertical-alignment: center;
+                }
+                // Add a device by its address.
+                Rectangle {
+                    height: 60px;
+                    accessible-role: button;
+                    accessible-label: "Add by address";
+                    accessible-action-default => { App.address-open = true; }
+                    Rectangle {
+                        x: -8px;
+                        width: parent.width + 16px;
+                        border-radius: Theme.radius-small;
+                        background: ata.pressed || (ata.has-hover && !Theme.touch) ? Theme.hover : transparent;
+                    }
+                    HorizontalLayout {
+                        padding-left: 2px;
+                        spacing: 14px;
+                        Disc { icon: Icons.plus; size: 40px; outlined: true; ink: Theme.text; y: (parent.height - self.height) / 2; }
+                        Text { text: "Add by address"; color: Theme.text; font-size: 14px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+                    }
+                    ata := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { App.address-open = true; }
+                    }
+                }
+                Rectangle { height: 14px; }
+                ThisDevice { }
+            }
+        }
+    }
+}

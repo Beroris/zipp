@@ -1,0 +1,19 @@
+[package]
+name = "zipp-ios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Zipp for iPhone and iPad."
+
+# Built with scripts/package-ios.sh, which wraps it in Zipp.app.
+[[bin]]
+name = "zipp-ios"
+path = "src/main.rs"
+
+# The engine and its JSON bridge build anywhere, so they're tested on any computer; the SwiftUI
+# half (swift/) is only built for iOS, by build.rs.
+[dependencies]
+zipp-core.workspace = true
+serde_json.workspace = true

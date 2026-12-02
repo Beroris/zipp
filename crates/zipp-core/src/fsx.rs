@@ -1,0 +1,136 @@
+//! The few file system calls std doesn't offer.
+
+use std::io;
+use std::path::Path;
+
+/// Renames without ever replacing what's at `to`. std's rename replaces existing files on
+/// Windows, which would let a finished download overwrite a file that appeared meanwhile.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let a = wide(from);
+        let b = wide(to);
+        // No MOVEFILE_REPLACE_EXISTING and no MOVEFILE_COPY_ALLOWED: fail if `to` exists, and
+        // never turn a rename into a copy.
+        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        let (a, b) = (cpath(from)?, cpath(to)?);
+        // The kernel refuses if `to` exists, in the same step as the rename.
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let r = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_NOREPLACE) as libc::c_int };
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", target_os = "android")))]
+        let r = {
+            if to.symlink_metadata().is_ok() {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            return std::fs::rename(from, to);
+        };
+        if r != 0 {
+            let e = io::Error::last_os_error();
+            // Some Linux file systems (older FUSE ones) don't support the flag: check, then rename.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+                if to.symlink_metadata().is_ok() {
+                    return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+                }
+                return std::fs::rename(from, to);
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn cpath(p: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+/// Free bytes available to this user on the volume holding `path`.
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let p = wide(path);
+        let mut free = 0u64;
+        if unsafe { GetDiskFreeSpaceExW(p.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
+            return None;
+        }
+        Some(free)
+    }
+    #[cfg(unix)]
+    {
+        let p = cpath(path).ok()?;
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(p.as_ptr(), &mut s) } != 0 {
+            return None;
+        }
+        Some((s.f_bavail as u64).saturating_mul(s.f_frsize as u64))
+    }
+}
+
+/// An absolute path as a NUL-terminated wide string, with the `\\?\` prefix so paths longer
+/// than 260 characters work.
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let s = path.as_os_str();
+    let mut out: Vec<u16> = Vec::with_capacity(s.len() + 8);
+    let text: Vec<u16> = s.encode_wide().collect();
+    let already = text.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]);
+    if path.is_absolute() && !already {
+        if text.starts_with(&[b'\\' as u16, b'\\' as u16]) {
+            // \\server\share → \\?\UNC\server\share
+            out.extend("\\\\?\\UNC".encode_utf16());
+            out.extend_from_slice(&text[1..]);
+        } else {
+            out.extend("\\\\?\\".encode_utf16());
+            out.extend_from_slice(&text);
+        }
+    } else {
+        out.extend_from_slice(&text);
+    }
+    // Verbatim paths take no forward slashes.
+    for c in out.iter_mut() {
+        if *c == b'/' as u16 {
+            *c = b'\\' as u16;
+        }
+    }
+    out.push(0);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_never_replaces() {
+        let dir = std::env::temp_dir().join(format!("zipp-fsx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::write(&a, b"new").unwrap();
+        std::fs::write(&b, b"old").unwrap();
+        assert!(rename_no_replace(&a, &b).is_err());
+        assert_eq!(std::fs::read(&b).unwrap(), b"old");
+        std::fs::remove_file(&b).unwrap();
+        rename_no_replace(&a, &b).unwrap();
+        assert_eq!(std::fs::read(&b).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn free_space_reads() {
+        assert!(free_space(&std::env::temp_dir()).unwrap() > 0);
+    }
+}

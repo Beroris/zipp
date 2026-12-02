@@ -1,0 +1,266 @@
+import { Theme, Icons } from "theme.slint";
+import { App, TransferRow, HistoryRow } from "state.slint";
+import { Icon, Button, IconButton, Meter, EmptyState, Caps, Disc, Divider, Card } from "widgets.slint";
+import { ScrollView } from "table.slint";
+
+// The heading line of a page: its title on the left, actions on the right.
+component Header inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> sub;
+    spacing: 8px;
+    padding-right: 8px;
+    height: Theme.touch ? 44px : self.preferred-height;
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text { text: root.title; color: Theme.text; font-size: Theme.title; font-weight: 600; letter-spacing: Theme.title-spacing; }
+        if root.sub != "": Text { text: root.sub; color: Theme.secondary; font-size: 12.5px; wrap: word-wrap; }
+    }
+    @children
+}
+
+// Something still moving: who it's with, what it is, and a thin line with the percentage over it.
+component Moving inherits VerticalLayout {
+    in property <TransferRow> t;
+    property <int> percent: Math.floor(t.progress * 100);
+    padding-top: 12px;
+    padding-bottom: 16px;
+    padding-left: 16px;
+    padding-right: 10px;
+    spacing: 0px;
+    accessible-role: list-item;
+    accessible-label: t.title;
+    accessible-description: t.status;
+    HorizontalLayout {
+        height: 24px;
+        spacing: 6px;
+        Icon { d: root.t.incoming ? Icons.arrow-down : Icons.arrow-up; size: 14px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+        Text { text: root.t.peer; color: Theme.secondary; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        IconButton { icon: Icons.close; tip: "Cancel"; size: 26px; icon-size: 14px; ink: Theme.tertiary; clicked => { App.cancel(root.t.id); } }
+    }
+    Text { text: root.t.title; color: Theme.text; font-size: Theme.touch ? 17px : 14px; font-weight: 600; overflow: elide; }
+    Rectangle { height: 3px; }
+    Text { text: root.t.size; color: Theme.secondary; font-size: 12px; overflow: elide; }
+    // Waiting for an answer, or getting ready: no bar, which would read as stuck.
+    if root.t.state == 0: Text {
+        text: root.t.status;
+        color: Theme.text;
+        font-size: 12.5px;
+        wrap: word-wrap;
+        height: self.preferred-height + 14px;
+        vertical-alignment: bottom;
+    }
+    if root.t.state == 1 && !root.t.reconnecting: VerticalLayout {
+        padding-top: 14px;
+        spacing: 4px;
+        HorizontalLayout {
+            Text { text: root.t.incoming ? "Receiving" : "Sending"; color: Theme.secondary; font-size: 12px; vertical-alignment: bottom; horizontal-stretch: 1; }
+            Text { text: root.percent; color: Theme.text; font-size: Theme.figure; font-weight: 500; letter-spacing: -0.6px; vertical-alignment: bottom; }
+            Text { text: "%"; color: Theme.secondary; font-size: 14px; vertical-alignment: bottom; }
+        }
+        Meter { value: root.t.progress; }
+        HorizontalLayout {
+            padding-top: 4px;
+            Text { text: root.t.rate != "" ? root.t.rate : root.t.moved; color: Theme.secondary; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
+            Text { text: root.t.left; color: Theme.secondary; font-size: 12px; horizontal-alignment: right; }
+        }
+    }
+    if root.t.reconnecting: VerticalLayout {
+        padding-top: 14px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 7px;
+            Icon { d: Icons.refresh; size: 14px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+            Text { text: "Reconnecting…"; color: Theme.text; font-size: 12.5px; horizontal-stretch: 1; }
+            Text { text: root.t.moved; color: Theme.secondary; font-size: 12px; }
+        }
+        Meter { value: root.t.progress; ink: Theme.secondary.with-alpha(0.6); stitch: false; }
+    }
+}
+
+// Something finished, failed or stopped: one line. What arrived opens with a click (a tap on a
+// phone).
+component Finished inherits Rectangle {
+    in property <TransferRow> t;
+    height: Theme.touch ? 64px : 60px;
+    accessible-role: list-item;
+    accessible-label: t.title;
+    accessible-description: t.status;
+    accessible-action-default => { if root.t.can-open { App.open-transfer(root.t.id); } }
+    Rectangle {
+        x: -8px;
+        width: parent.width + 16px;
+        border-radius: Theme.radius-small;
+        background: root.t.can-open && (ta.pressed || (ta.has-hover && !Theme.touch)) ? Theme.hover : transparent;
+        animate background { duration: Theme.quick; }
+    }
+    ta := TouchArea {
+        enabled: root.t.can-open;
+        mouse-cursor: root.t.can-open ? pointer : default;
+        clicked => { App.open-transfer(root.t.id); }
+    }
+    HorizontalLayout {
+        padding-left: 2px;
+        spacing: 13px;
+        Disc {
+            icon: root.t.state == 2 ? Icons.check : root.t.state == 3 ? Icons.warning : Icons.close;
+            size: 36px;
+            ink: root.t.state == 3 ? Theme.danger : root.t.state == 4 ? Theme.tertiary : Theme.secondary;
+            y: (parent.height - self.height) / 2;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text { text: root.t.title; color: root.t.state == 4 ? Theme.secondary : Theme.text; font-size: 14px; font-weight: 500; overflow: elide; }
+            Text {
+                text: root.t.state == 2 ? root.t.peer + " · " + root.t.size : root.t.status;
+                color: root.t.state == 3 ? Theme.danger : Theme.secondary;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 2px;
+            if root.t.can-open && !Theme.touch: IconButton { icon: Icons.folder; tip: "Show in folder"; y: (parent.height - self.height) / 2; clicked => { App.reveal-transfer(root.t.id); } }
+            if root.t.can-open: Button { text: "Open"; height: 32px; y: (parent.height - self.height) / 2; clicked => { App.open-transfer(root.t.id); } }
+            if root.t.can-retry: IconButton { icon: Icons.retry; tip: "Try again"; y: (parent.height - self.height) / 2; clicked => { App.retry(root.t.id); } }
+            IconButton { icon: Icons.close; tip: "Remove from list"; ink: Theme.tertiary; y: (parent.height - self.height) / 2; clicked => { App.dismiss-transfer(root.t.id); } }
+        }
+    }
+}
+
+export component TransfersPage inherits Rectangle {
+    property <int> finished: App.transfers.length - App.active-count;
+    VerticalLayout {
+        padding-left: Theme.gutter;
+        padding-right: Theme.gutter - 8px;
+        padding-top: 22px;
+        spacing: 0px;
+        Header {
+            title: "Transfers";
+            sub: Theme.touch ? "" : App.active-count == 0 ? "Nothing in progress" : App.active-count == 1 ? "1 in progress" : App.active-count + " in progress";
+            if root.finished > 0 && !Theme.touch: Button { text: "Clear finished"; kind: 0; y: (parent.height - self.height) / 2; clicked => { App.clear-finished(); } }
+        }
+        Rectangle { height: Theme.touch ? 8px : 12px; }
+        if App.transfers.length > 0: ScrollView {
+            VerticalLayout {
+                alignment: start;
+                padding-right: 8px;
+                padding-bottom: 16px + App.bottom-space;
+                spacing: 0px;
+                for t in App.transfers: VerticalLayout {
+                    if t.state <= 1: VerticalLayout {
+                        padding-bottom: 10px;
+                        Card {
+                            height: m.preferred-height;
+                            m := Moving { t: t; width: parent.width; }
+                        }
+                    }
+                }
+                if root.finished > 0: HorizontalLayout {
+                    padding-top: 14px;
+                    padding-bottom: 4px;
+                    padding-left: 2px;
+                    Caps { text: "Finished"; horizontal-stretch: 1; }
+                    if Theme.touch: Button { text: "Clear"; kind: 3; height: 28px; font-size: 12.5px; clicked => { App.clear-finished(); } }
+                }
+                for t in App.transfers: VerticalLayout {
+                    if t.state > 1: Finished { t: t; }
+                }
+            }
+        }
+        if App.transfers.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            // Centred in the space the tabs leave.
+            padding-bottom: App.bottom-space;
+            EmptyState {
+                icon: Icons.transfers;
+                title: "No transfers yet";
+                text: "Files you send and receive show up here while they move.";
+            }
+        }
+    }
+}
+
+component HistoryLine inherits Rectangle {
+    in property <HistoryRow> h;
+    height: Theme.touch ? 64px : 58px;
+    accessible-role: list-item;
+    accessible-label: h.title;
+    accessible-action-default => { if root.h.can-open { App.open-history(root.h.index); } }
+    Rectangle {
+        x: -8px;
+        width: parent.width + 16px;
+        y: 1px;
+        height: parent.height - 2px;
+        border-radius: Theme.radius-small;
+        background: root.h.can-open && (ta.pressed || (ta.has-hover && !Theme.touch)) ? Theme.hover : transparent;
+        animate background { duration: Theme.quick; }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+    ta := TouchArea {
+        enabled: root.h.can-open;
+        mouse-cursor: root.h.can-open ? pointer : default;
+        clicked => { App.open-history(root.h.index); }
+    }
+    HorizontalLayout {
+        padding-left: 2px;
+        spacing: 13px;
+        Disc {
+            icon: root.h.incoming ? Icons.arrow-down : Icons.arrow-up;
+            size: 36px;
+            ink: root.h.ok ? Theme.secondary : Theme.danger;
+            y: (parent.height - self.height) / 2;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text { text: root.h.title; color: Theme.text; font-size: 14px; font-weight: 500; overflow: elide; }
+            Text { text: root.h.peer + " · " + root.h.detail; color: root.h.ok ? Theme.secondary : Theme.danger; font-size: 12px; overflow: elide; }
+        }
+        Text { text: root.h.when; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+        // The same room on every line, so the times line up whether or not there's a folder to show.
+        if !Theme.touch: Rectangle {
+            width: 28px;
+            if root.h.can-open: IconButton { icon: Icons.folder; tip: "Show in folder"; clicked => { App.reveal-history(root.h.index); } }
+        }
+    }
+}
+
+export component HistoryPage inherits Rectangle {
+    VerticalLayout {
+        padding-left: Theme.gutter;
+        padding-right: Theme.gutter - 8px;
+        padding-top: 22px;
+        spacing: 0px;
+        Header {
+            title: "History";
+            sub: Theme.touch && App.set-keep-history ? "" : App.set-keep-history ? "The last 200 transfers, kept only on this device." : "History is off. Turn it on in Settings.";
+            if App.history.length > 0: Button { text: Theme.touch ? "Clear" : "Clear history"; kind: 0; y: (parent.height - self.height) / 2; clicked => { App.clear-history(); } }
+        }
+        Rectangle { height: Theme.touch ? 14px : 18px; }
+        if App.history.length > 0: ScrollView {
+            VerticalLayout {
+                alignment: start;
+                padding-right: 8px;
+                padding-bottom: 16px + App.bottom-space;
+                spacing: 0px;
+                Divider { }
+                for h in App.history: HistoryLine { h: h; }
+            }
+        }
+        if App.history.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            // Centred in the space the tabs leave.
+            padding-bottom: App.bottom-space;
+            EmptyState {
+                icon: Icons.history;
+                title: "Nothing here yet";
+                text: "Finished transfers are listed here.";
+            }
+        }
+    }
+}

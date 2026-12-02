@@ -1,0 +1,194 @@
+// Moving between the pages: a sidebar on a computer, a pill of tabs along the bottom on a phone
+// (unless the system draws its own).
+
+import { Theme, Icons, Modal } from "theme.slint";
+import { App } from "state.slint";
+import { Icon, Panel, FocusRing } from "widgets.slint";
+import { ThisDeviceCard } from "send.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <int> index;
+    in property <int> count;
+    in property <bool> labelled: true;
+    property <bool> active: App.page == index;
+    height: Theme.touch ? 40px : 30px;
+    border-radius: self.height / 2;
+    background: active ? Theme.hover : ta.has-hover ? Theme.hover.with-alpha(0.5) : transparent;
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-item-selected: active;
+    accessible-action-default => { App.navigate(index); }
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: !root.labelled ? 18px : Theme.touch ? 16px : 13px;
+        padding-right: root.count > 0 ? (Theme.touch ? 12px : 9px) : !root.labelled ? 18px : Theme.touch ? 16px : 13px;
+        spacing: 7px;
+        Icon {
+            d: root.icon;
+            size: Theme.touch ? 18px : 15px;
+            color: root.active ? Theme.text : Theme.secondary;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.labelled: Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.secondary;
+            font-size: Theme.touch ? 14px : 12.5px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        if root.count > 0: Rectangle {
+            width: max(16px, n.preferred-width + 8px);
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.edge;
+            n := Text {
+                text: root.count;
+                color: Theme.secondary;
+                font-size: 10px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { App.navigate(root.index); }
+    }
+}
+
+export component NavPill inherits Panel {
+    // Icons only, where the names would not fit.
+    in property <bool> labelled: true;
+    width: lay.preferred-width;
+    height: Theme.touch ? 50px : 40px;
+    border-radius: self.height / 2;
+    accessible-role: tab-list;
+    accessible-label: "Pages";
+    lay := HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 2px;
+        alignment: center;
+        NavItem { icon: Icons.send; label: "Send"; index: 0; labelled: root.labelled; y: (parent.height - self.height) / 2; }
+        NavItem { icon: Icons.transfers; label: "Transfers"; index: 1; count: App.active-count; labelled: root.labelled; y: (parent.height - self.height) / 2; }
+        NavItem { icon: Icons.history; label: "History"; index: 2; labelled: root.labelled; y: (parent.height - self.height) / 2; }
+        NavItem { icon: Icons.settings; label: "Settings"; index: 3; labelled: root.labelled; y: (parent.height - self.height) / 2; }
+    }
+}
+
+// A page in the sidebar: its icon and name, lit when it's the page on show.
+component SideItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <int> index;
+    in property <int> count;
+    in property <string> keys;
+    property <bool> active: App.page == index;
+    // Reached by Tab: a ring shows then, never after a click.
+    property <bool> keyed;
+    height: 30px;
+    border-radius: Theme.radius-control;
+    background: active ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-item-selected: active;
+    accessible-action-default => { App.navigate(index); }
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 9px;
+        Icon {
+            d: root.icon;
+            size: 16px;
+            color: root.active ? Theme.text : Theme.secondary;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.secondary;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.count > 0: Rectangle {
+            width: max(18px, n.preferred-width + 10px);
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px;
+            background: Theme.raised;
+            n := Text {
+                text: root.count;
+                color: Theme.text;
+                font-size: 11px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        if root.count == 0 && ta.has-hover: Text {
+            text: root.keys;
+            color: Theme.tertiary;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { App.navigate(root.index); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: !Modal.open;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; Modal.on-nav = true; }
+        focus-lost => { Modal.on-nav = false; }
+        key-pressed(e) => {
+            // A control behind a dialog keeps the focus it had, but not its keys.
+            if !self.enabled { return reject; }
+            if e.text == Key.Return || e.text == " " { App.navigate(root.index); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+}
+
+// A computer's window: the app's name, the pages, and this device with who may send to it.
+export component Sidebar inherits Rectangle {
+    width: 200px;
+    accessible-role: tab-list;
+    accessible-label: "Pages";
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 14px;
+        padding-bottom: 10px;
+        spacing: 0px;
+        HorizontalLayout {
+            height: 30px;
+            padding-left: 9px;
+            spacing: 9px;
+            Image {
+                source: @image-url("../../../assets/icon.svg");
+                width: 20px;
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+            }
+            Text { text: "Zipp"; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+        }
+        Rectangle { height: 14px; }
+        VerticalLayout {
+            spacing: 2px;
+            SideItem { icon: Icons.send; label: "Send"; index: 0; keys: "Ctrl 1"; }
+            SideItem { icon: Icons.transfers; label: "Transfers"; index: 1; count: App.active-count; keys: "Ctrl 2"; }
+            SideItem { icon: Icons.history; label: "History"; index: 2; keys: "Ctrl 3"; }
+            SideItem { icon: Icons.settings; label: "Settings"; index: 3; keys: "Ctrl ,"; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        ThisDeviceCard { }
+    }
+}

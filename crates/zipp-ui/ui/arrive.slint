@@ -1,0 +1,474 @@
+// What's arriving: previews as each file lands, and live progress. A sheet on a phone; a card on a
+// computer, in the corner of the window or (on Windows) of the screen, in a window of its own.
+
+import { Theme, Icons } from "theme.slint";
+import { App, ArrivalRow, Preview } from "state.slint";
+import { Icon, Button, IconButton, Panel, Caps, Disc, Meter } from "widgets.slint";
+
+// A ring that fills with `value`.
+component Ring inherits Rectangle {
+    in property <float> value;
+    in property <length> size: 30px;
+    in property <color> ink: Theme.fill;
+    width: size;
+    height: size;
+    property <angle> a: clamp(value, 0.02, 0.998) * 360deg;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 30;
+        viewbox-height: 30;
+        commands: "M 15 3 A 12 12 0 1 1 14.99 3";
+        stroke: Theme.track;
+        stroke-width: 3px;
+        fill: transparent;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 30;
+        viewbox-height: 30;
+        commands: "M 15 3 A 12 12 0 " + (root.value > 0.5 ? "1" : "0") + " 1 " + (15 + 12 * Math.sin(root.a)) + " " + (15 - 12 * Math.cos(root.a));
+        stroke: root.ink;
+        stroke-width: 3px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+}
+
+// One square: a preview once the file is here, else what kind of file is coming.
+component Tile inherits Rectangle {
+    in property <Preview> p;
+    in property <float> progress;
+    border-radius: Theme.touch ? 12px : 10px;
+    clip: true;
+    background: p.ready ? Theme.well : Theme.well;
+    border-width: p.ready ? 0px : 1px;
+    border-color: Theme.divider;
+    if root.p.ready: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.p.image;
+        image-fit: cover;
+    }
+    if root.p.ready && root.p.media == 2: Rectangle {
+        x: parent.width - self.width - 5px;
+        y: parent.height - self.height - 5px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: #00000080;
+        Icon { d: Icons.video; size: 11px; color: #ffffff; weight: 1.8px; }
+    }
+    if !root.p.ready && root.p.now: Ring { value: root.progress; size: min(30px, parent.width * 0.5); }
+    if !root.p.ready && !root.p.now: Icon {
+        d: root.p.media == 2 ? Icons.video : root.p.media == 1 ? Icons.image : Icons.file;
+        size: min(18px, parent.width * 0.32);
+        color: Theme.tertiary;
+    }
+}
+
+component More inherits Rectangle {
+    in property <int> n;
+    border-radius: Theme.touch ? 12px : 10px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: Theme.divider;
+    Text { text: "+" + root.n; color: Theme.secondary; font-size: Theme.touch ? 14px : 12.5px; font-weight: 500; }
+}
+
+// The tiles in rows of `columns`, with a "+5" after them if there are more.
+component Tiles inherits Rectangle {
+    in property <ArrivalRow> a;
+    in property <int> columns: 4;
+    in property <length> gap: 6px;
+    // At most this many rows, each one square.
+    in property <int> rows: 2;
+    // Folded away on an earlier card, under a newer one.
+    in property <bool> folded;
+    property <length> side: (self.width - (columns - 1) * gap) / columns;
+    property <int> count: a.tiles.length + (a.more > 0 ? 1 : 0);
+    height: folded ? 0px : Math.min(rows, Math.ceil(count / columns)) * (side + gap) - gap;
+    visible: !folded;
+    for t[i] in root.a.tiles: Tile {
+        p: t;
+        progress: root.a.progress;
+        x: Math.mod(i, root.columns) * (root.side + root.gap);
+        y: Math.floor(i / root.columns) * (root.side + root.gap);
+        width: root.side;
+        height: root.side;
+    }
+    if root.a.more > 0: More {
+        n: root.a.more;
+        x: Math.mod(root.a.tiles.length, root.columns) * (root.side + root.gap);
+        y: Math.floor(root.a.tiles.length / root.columns) * (root.side + root.gap);
+        width: root.side;
+        height: root.side;
+    }
+}
+
+// An arrow over a preview, to step to the next one.
+component Step inherits Rectangle {
+    in property <string> icon;
+    callback clicked;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: sta.has-hover ? #000000cc : #000000a6;
+    accessible-role: button;
+    accessible-label: root.icon == Icons.chevron-left ? "Previous" : "Next";
+    accessible-action-default => { root.clicked(); }
+    Icon { d: root.icon; size: 16px; color: #ffffff; weight: 2.25px; }
+    sta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The big preview of what arrived. On a phone it's swiped through and fills its frame; on a
+// computer it shows the whole picture, is stepped through with the arrows on either side, and can
+// be dragged out into another app.
+component Heroes inherits Rectangle {
+    in property <[image]> images;
+    // Whether a preview can be dragged out into another app (the Windows popups).
+    in property <bool> can-drag;
+    in-out property <int> index;
+    callback show(int);
+    callback drag(int);
+    out property <image> now: root.images[Math.min(root.index, root.images.length - 1)];
+    // Set once a press has turned into a drag, so it starts only once.
+    property <bool> dragging;
+    border-radius: Theme.touch ? 24px : 10px;
+    clip: true;
+    background: Theme.well;
+    accessible-role: image;
+    accessible-label: "Preview " + (root.index + 1) + " of " + root.images.length;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.now;
+        image-fit: Theme.touch ? cover : contain;
+    }
+    ta := TouchArea {
+        mouse-cursor: !root.can-drag ? MouseCursor.pointer : self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        property <length> dx: self.mouse-x - self.pressed-x;
+        property <length> dy: self.mouse-y - self.pressed-y;
+        clicked => {
+            if !root.dragging && Math.abs(self.dx) < 12px {
+                root.show(root.index);
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.dragging = false;
+            }
+            if Theme.touch && e.kind == PointerEventKind.up && Math.abs(self.dx) >= 40px {
+                if self.dx < 0 && root.index < root.images.length - 1 { root.index += 1; }
+                if self.dx > 0 && root.index > 0 { root.index -= 1; }
+            }
+        }
+        moved => {
+            if root.can-drag && self.pressed && !root.dragging && (Math.abs(self.dx) > 6px || Math.abs(self.dy) > 6px) {
+                root.dragging = true;
+                root.drag(root.index);
+            }
+        }
+    }
+    // On a computer: arrows to step through, and a hint that it can be dragged, while the pointer
+    // is over it.
+    if !Theme.touch && ta.has-hover && root.images.length > 1 && root.index > 0: Step {
+        x: 8px;
+        y: (parent.height - self.height) / 2;
+        icon: Icons.chevron-left;
+        clicked => { root.index -= 1; }
+    }
+    if !Theme.touch && ta.has-hover && root.images.length > 1 && root.index < root.images.length - 1: Step {
+        x: parent.width - self.width - 8px;
+        y: (parent.height - self.height) / 2;
+        icon: Icons.chevron-right;
+        clicked => { root.index += 1; }
+    }
+    if !Theme.touch && ta.has-hover && (root.can-drag || root.images.length > 1): Rectangle {
+        x: 8px;
+        y: parent.height - self.height - 8px;
+        width: hint.preferred-width + 16px;
+        height: 22px;
+        border-radius: 6px;
+        background: #000000a6;
+        hint := Text {
+            text: root.images.length > 1 ? (root.index + 1) + " of " + root.images.length + (root.can-drag ? " · Drag into any app" : "") : "Drag into any app";
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+
+component Dots inherits HorizontalLayout {
+    in property <int> count;
+    in property <int> index;
+    alignment: center;
+    spacing: 5px;
+    for d[i] in Math.min(root.count, 12): Rectangle {
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: i == root.index ? Theme.text : Theme.edge;
+    }
+}
+
+// On a phone: a sheet up from the bottom.
+export component ArriveSheet inherits Panel {
+    in property <ArrivalRow> a;
+    property <int> hero;
+    property <int> aid: a.id;
+    changed aid => { self.hero = 0; }
+    border-radius: 38px;
+    height: lay.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: a.state == 1 ? "Arrived from " + a.from : "Receiving from " + a.from;
+    TouchArea {}
+    lay := VerticalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 22px;
+        padding-bottom: 20px;
+        spacing: 0px;
+        Caps {
+            text: root.a.state == 0 ? "Receiving" : root.a.state == 1 ? "Arrived" : "Didn't arrive";
+            aside: "from " + root.a.from;
+            padding-left: 4px;
+            padding-right: 4px;
+        }
+        Rectangle { height: 16px; }
+        if root.a.state == 1 && root.a.heroes.length > 0: VerticalLayout {
+            spacing: 10px;
+            Heroes {
+                images: root.a.heroes;
+                index <=> root.hero;
+                height: 300px;
+                show(i) => { App.arrival-show(root.a.id, i); }
+            }
+            if root.a.heroes.length > 1: Dots { count: root.a.heroes.length; index: root.hero; }
+        }
+        if root.a.state != 1 || root.a.heroes.length == 0: Tiles { a: root.a; }
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            padding-top: 16px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: end;
+                spacing: 1px;
+                horizontal-stretch: 1;
+                Text { text: root.a.title; color: Theme.text; font-size: 18px; font-weight: 500; letter-spacing: -0.3px; overflow: elide; }
+                if root.a.state != 1: Text { text: root.a.detail; color: Theme.secondary; font-size: 12.5px; overflow: elide; }
+                if root.a.state == 1: HorizontalLayout {
+                    spacing: 7px;
+                    Icon { d: Icons.folder; size: 14px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+                    Text { text: root.a.place; color: Theme.secondary; font-size: 12.5px; overflow: elide; horizontal-stretch: 1; }
+                }
+            }
+            if root.a.state == 0: HorizontalLayout {
+                alignment: end;
+                Text { text: root.a.percent; color: Theme.text; font-size: 34px; font-weight: 330; letter-spacing: -1px; vertical-alignment: bottom; }
+                Text { text: "%"; color: Theme.secondary; font-size: 16px; vertical-alignment: bottom; }
+            }
+        }
+        if root.a.state == 0: VerticalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            padding-top: 8px;
+            spacing: 2px;
+            Meter { value: root.a.progress; stitch: false; }
+            HorizontalLayout {
+                Text { text: root.a.moved; color: Theme.secondary; font-size: 12px; horizontal-stretch: 1; }
+                Text { text: root.a.left; color: Theme.secondary; font-size: 12px; horizontal-alignment: right; }
+            }
+        }
+        if root.a.state == 2: Text {
+            text: root.a.status;
+            color: Theme.danger;
+            font-size: Theme.small;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 18px; }
+        if root.a.state == 0: HorizontalLayout {
+            spacing: 10px;
+            Button { text: "Cancel"; height: 50px; font-size: 15px; horizontal-stretch: 1; max-width: 10000px; clicked => { App.arrival-cancel(root.a.id); } }
+            Button { text: "Hide"; icon: Icons.chevron-down; height: 50px; font-size: 15px; horizontal-stretch: 1; max-width: 10000px; clicked => { App.arrival-hide(root.a.id); } }
+        }
+        if root.a.state == 1: VerticalLayout {
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 10px;
+                if root.a.can-save: Button {
+                    text: "Save to Photos";
+                    icon: Icons.save-photo;
+                    kind: 1;
+                    height: 50px;
+                    font-size: 15px;
+                    horizontal-stretch: 1.3;
+                    max-width: 10000px;
+                    clicked => { App.arrival-save(root.a.id); }
+                }
+                if !root.a.can-save: Button {
+                    text: "Open";
+                    icon: Icons.eye;
+                    kind: 1;
+                    height: 50px;
+                    font-size: 15px;
+                    horizontal-stretch: 1.3;
+                    max-width: 10000px;
+                    clicked => { App.arrival-open-all(root.a.id); }
+                }
+                Button { text: "Share"; icon: Icons.share; height: 50px; font-size: 15px; horizontal-stretch: 1; max-width: 10000px; clicked => { App.arrival-share(root.a.id); } }
+            }
+            Button { text: "Done"; height: 50px; font-size: 15px; horizontal-stretch: 1; max-width: 10000px; clicked => { App.arrival-dismiss(root.a.id); } }
+        }
+        if root.a.state == 2: Button { text: "Done"; height: 50px; font-size: 15px; horizontal-stretch: 1; max-width: 10000px; clicked => { App.arrival-dismiss(root.a.id); } }
+    }
+}
+
+// On a computer: a card, in the corner of the window or of the screen.
+export component ArriveCard inherits Panel {
+    in property <ArrivalRow> a;
+    // How wide the preview will be. Cards are always 360px wide (CARD_WIDTH), and the card's
+    // height is asked for before its window has a width, so this can't come from the layout.
+    in property <length> hero-width: 360px - 28px;
+    // The tallest the preview may be, and whether to leave it out (an earlier card under a newer
+    // one), so a stack of cards fits on the screen.
+    in property <length> hero-max: 340px;
+    in property <bool> compact;
+    in property <bool> can-drag;
+    callback cancel(int);
+    // A preview dragged out into another app: (arrival, which preview).
+    callback drag(int, int);
+    // Hides one still arriving; puts away one that's finished.
+    callback put-away(int);
+    callback open(int);
+    callback reveal(int);
+    callback show(int, int);
+    border-radius: Theme.radius;
+    height: lay.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: a.state == 1 ? a.from + " sent you " + a.title : "Receiving from " + a.from;
+    lay := VerticalLayout {
+        padding: 14px;
+        spacing: 0px;
+        HorizontalLayout {
+            spacing: 8px;
+            height: 24px;
+            Icon {
+                d: root.a.state == 0 ? Icons.arrow-down : root.a.state == 1 ? Icons.check : Icons.warning;
+                size: 14px;
+                color: root.a.state == 2 ? Theme.danger : Theme.secondary;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.a.state == 0: Text { text: "Receiving from"; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+            Text { text: root.a.from; color: Theme.text; font-size: 12px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            if root.a.state == 1: Text { text: "sent you " + root.a.title; color: Theme.secondary; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            if root.a.state == 2: Text { text: "· didn't arrive"; color: Theme.secondary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+            if root.a.state == 0: Rectangle { horizontal-stretch: 1; }
+            IconButton { icon: Icons.close; tip: root.a.state == 0 ? "Hide" : "Close"; size: 24px; icon-size: 13px; clicked => { root.put-away(root.a.id); } }
+        }
+        if root.a.state == 0: VerticalLayout {
+            padding-top: root.compact ? 8px : 12px;
+            spacing: 0px;
+            Tiles { a: root.a; columns: 5; rows: 1; gap: 6px; folded: root.compact; }
+            // Folded away on an earlier card: the line under the bar still shows how far it has got.
+            Rectangle {
+                height: root.compact ? 0px : tr.preferred-height;
+                visible: !root.compact;
+                tr := HorizontalLayout {
+                    padding-top: 12px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: end;
+                        spacing: 0px;
+                        horizontal-stretch: 1;
+                        Text { text: root.a.title; color: Theme.text; font-size: 14px; font-weight: 500; overflow: elide; }
+                        Text { text: root.a.detail; color: Theme.secondary; font-size: 11.5px; overflow: elide; }
+                    }
+                    Text { text: root.a.percent + "%"; color: Theme.text; font-size: 24px; font-weight: 330; letter-spacing: -0.6px; vertical-alignment: bottom; }
+                }
+            }
+            Meter { value: root.a.progress; stitch: false; }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.compact ? root.a.percent + "%" + (root.a.left != "" ? " · " + root.a.left : "") + " · " + root.a.title : root.a.left != "" ? root.a.moved + " · " + root.a.left : root.a.moved; color: Theme.secondary; font-size: 11.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Button { text: "Cancel"; height: 28px; font-size: 12px; clicked => { root.cancel(root.a.id); } }
+            }
+        }
+        if root.a.state == 1: VerticalLayout {
+            padding-top: 12px;
+            spacing: root.compact ? 0px : 12px;
+            // As tall as the picture needs to show all of it, within reason.
+            // Folded away rather than removed when compact, so the card's height follows at once.
+            if root.a.heroes.length > 0: Heroes {
+                images: root.a.heroes;
+                can-drag: root.can-drag;
+                visible: !root.compact;
+                height: root.compact ? 0px : clamp(root.hero-width * Math.max(1, self.now.height) / Math.max(1, self.now.width), min(170px, root.hero-max), root.hero-max);
+                show(i) => { root.show(root.a.id, i); }
+                drag(i) => { root.drag(root.a.id, i); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "Open"; icon: Icons.eye; kind: root.compact ? 0 : 1; height: 32px; clicked => { root.open(root.a.id); } }
+                Button { text: "Show in folder"; icon: Icons.folder; height: 32px; clicked => { root.reveal(root.a.id); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        if root.a.state == 2: Text {
+            text: root.a.status;
+            color: Theme.secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// A card in a window of its own, in the corner of the screen: it shows whether or not Zipp's
+// window is open. It never takes the focus or a taskbar button.
+export component CardWindow inherits Window {
+    title: "Zipp card";
+    no-frame: true;
+    always-on-top: true;
+    default-font-family: "Geist";
+    default-font-size: 13px;
+    background: Theme.card;
+    in property <ArrivalRow> a;
+    callback cancel(int);
+    callback put-away(int);
+    callback open(int);
+    callback reveal(int);
+    callback show(int, int);
+    in property <bool> compact;
+    // The tallest its picture may be, from the height of the screen it's on.
+    in property <length> hero-max: 340px;
+    callback drag(int, int);
+    // The height its content wants: the controller sizes the window to it (a binding here resizes
+    // the window without repainting all of it) and stacks the cards by it.
+    out property <length> want-height: card.preferred-height;
+    card := ArriveCard {
+        a: root.a;
+        y: 0px;
+        lifted: false;
+        border-width: 0px;
+        border-radius: 0px;
+        width: parent.width;
+        compact: root.compact;
+        can-drag: true;
+        hero-max: root.hero-max;
+        cancel(id) => { root.cancel(id); }
+        put-away(id) => { root.put-away(id); }
+        open(id) => { root.open(id); }
+        reveal(id) => { root.reveal(id); }
+        show(id, i) => { root.show(id, i); }
+        drag(id, i) => { root.drag(id, i); }
+    }
+}

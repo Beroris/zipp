@@ -1,0 +1,500 @@
+import "../../../assets/fonts/GeistVariable.ttf";
+import { Theme, Icons, Modal } from "theme.slint";
+import { App, RequestRow } from "state.slint";
+import { Icon, Button, IconButton, TextField, Toggle, Panel, Caps, Disc, Divider } from "widgets.slint";
+import { NavPill, Sidebar } from "nav.slint";
+import { SendPage } from "send.slint";
+import { TransfersPage, HistoryPage } from "transfers.slint";
+import { SettingsPage } from "settings.slint";
+import { ScrollView } from "table.slint";
+import { CodeSheet, FoundSheet } from "codes.slint";
+import { ArriveSheet, ArriveCard, CardWindow } from "arrive.slint";
+export { App, Theme, CardWindow }
+
+// One half of the check code, over a hairline.
+component CodeHalf inherits VerticalLayout {
+    in property <string> text;
+    // Both halves the same width, so their lines match whatever the digits.
+    width: Theme.touch ? 132px : 112px;
+    spacing: 2px;
+    padding-left: 13px;
+    padding-right: 6px;
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.touch ? 36px : 30px;
+        font-weight: 300;
+        letter-spacing: 7px;
+        horizontal-alignment: center;
+    }
+    Rectangle { height: 1px; background: Theme.edge; }
+}
+
+// Someone wants to send: a sheet up from the bottom on a phone, a panel in the middle on a computer.
+component RequestSheet inherits Panel {
+    in property <RequestRow> r;
+    // More requests waiting behind this one.
+    in property <int> others;
+    // The height there is for it. The file list scrolls in what the rest leaves, so Accept and
+    // Decline always show; a short window also tightens the spacing.
+    in property <length> room: 100000px;
+    property <bool> short: room < 520px;
+    property <length> row-height: Theme.touch ? 44px : 38px;
+    // Everything but the list, measured once by eye: it can't be read off the layout without a loop.
+    property <length> rest: (r.trusted ? 224px : 378px) - (short ? (r.trusted ? 12px : 24px) : 0px);
+    property <length> list-full: r.files.length * row-height + (r.more > 0 ? (Theme.touch ? 40px : 34px) : 0px);
+    property <length> list-height: Math.min(list-full, Math.max(row-height * 1.5, room - rest - 17px));
+    // How far the list is scrolled (0 at the top, negative further down), so the arrow keys can
+    // scroll it from anywhere in the sheet.
+    in-out property <length> list-y;
+    function scroll-list(by: length) {
+        root.list-y = Math.max(Math.min(0px, root.list-height - root.list-full), Math.min(0px, root.list-y - by));
+    }
+    // Whether to mark the sender as one of this person's own devices. Yours send without asking
+    // from then on.
+    property <bool> mine;
+    property <int> rid: r.id;
+    changed rid => { self.mine = false; self.list-y = 0px; trap.focus(); }
+    border-radius: Theme.touch ? 38px : Theme.radius;
+    height: lay.preferred-height;
+    accessible-role: groupbox;
+    accessible-label: r.peer + " wants to send " + r.title;
+    // Swallow clicks on the sheet itself.
+    TouchArea {}
+    // Takes the keyboard as the request appears, so a key meant for the page behind can't act
+    // there. Tab and Shift+Tab go on round the sheet's own controls: while it's up, only they
+    // take the keyboard (Modal).
+    trap := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
+            // The arrow and page keys scroll the file list, wherever the focus is in the sheet.
+            if e.text == Key.DownArrow { root.scroll-list(root.row-height); }
+            if e.text == Key.UpArrow { root.scroll-list(-root.row-height); }
+            if e.text == Key.PageDown { root.scroll-list(root.list-height); }
+            if e.text == Key.PageUp { root.scroll-list(-root.list-height); }
+            accept
+        }
+        lay := VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 22px;
+            padding-bottom: 20px;
+            spacing: 0px;
+            Caps {
+                text: "Incoming request";
+                aside: root.others > 0 ? root.others + " more waiting" : "";
+                padding-left: 4px;
+                padding-right: 4px;
+            }
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                padding-top: root.short ? 12px : 18px;
+                padding-bottom: root.short ? 12px : 18px;
+                spacing: 14px;
+                Disc { icon: Icons.arrow-down; size: 46px; on-panel: true; y: (parent.height - self.height) / 2; }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+                    // A known width, so the lines elide at the panel's edge.
+                    width: root.width - 108px;
+                    // One line each, so a long name never pushes the buttons off (`fit` counts on it).
+                    Text {
+                        text: root.r.title;
+                        color: Theme.text;
+                        font-size: Theme.touch ? 18px : 16px;
+                        font-weight: 500;
+                        letter-spacing: -0.3px;
+                        overflow: elide;
+                    }
+                    Text { text: root.r.detail + " · from " + root.r.peer; color: Theme.secondary; font-size: 12.5px; overflow: elide; }
+                }
+            }
+            // Its lines run edge to edge, like the code box and the buttons; the names sit in with the title.
+            if root.r.files.length > 0: VerticalLayout {
+                Divider { }
+                // All the names, scrolling when the window is too short to list them all.
+                ScrollView {
+                    height: root.list-height;
+                    content-y <=> root.list-y;
+                    VerticalLayout {
+                        spacing: 0px;
+                        for f in root.r.files: Rectangle {
+                            height: root.row-height;
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
+                                spacing: 12px;
+                                Icon { d: Icons.file; size: 17px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+                                Text { text: f; color: Theme.text; font-size: 13.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+                        }
+                        if root.r.more > 0: Rectangle {
+                            height: Theme.touch ? 40px : 34px;
+                            Text { x: 33px; text: "and " + root.r.more + " more"; color: Theme.secondary; font-size: 12.5px; vertical-alignment: center; }
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+                        }
+                    }
+                }
+            }
+            // Marking it as yours is safe only if the two screens show the same code: that proves
+            // nothing sits in between.
+            if !root.r.trusted: VerticalLayout {
+                padding-top: root.short ? 12px : 16px;
+                Rectangle {
+                    height: wl.preferred-height;
+                    border-radius: Theme.touch ? 22px : 10px;
+                    background: Theme.well;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+                    wl := VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 14px;
+                        padding-bottom: 16px;
+                        spacing: 12px;
+                        Caps { text: "Check code"; aside: "Same as on " + root.r.peer + "?"; aside-color: Theme.secondary; }
+                        HorizontalLayout {
+                            alignment: center;
+                            accessible-role: text;
+                            accessible-label: "Code " + root.r.code;
+                            CodeHalf { text: root.r.code-a; }
+                            // A short dash between the halves.
+                            Rectangle {
+                                width: 36px;
+                                Rectangle { width: 12px; height: 2px; y: (parent.height - self.height) / 2 - 2px; border-radius: 1px; background: Theme.tertiary; }
+                            }
+                            CodeHalf { text: root.r.code-b; }
+                        }
+                    }
+                }
+            }
+            if !root.r.trusted: HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                padding-top: root.short ? 10px : 16px;
+                padding-bottom: root.short ? 10px : 16px;
+                spacing: 13px;
+                Toggle { modal: true; checked <=> root.mine; label: "Mark as mine: trust this device from now on"; y: (parent.height - self.height) / 2; }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    width: root.width - 99px;
+                    Text { text: "Mark as mine"; color: Theme.text; font-size: 14px; font-weight: 500; }
+                    Text { text: "Only if the codes match. " + root.r.peer + " will then send here without asking."; color: Theme.secondary; font-size: 12px; wrap: word-wrap; }
+                }
+            }
+            if root.r.trusted: Rectangle { height: 18px; }
+            HorizontalLayout {
+                spacing: 10px;
+                Button {
+                    modal: true;
+                    text: "Decline";
+                    height: Theme.touch ? 50px : 38px;
+                    font-size: Theme.touch ? 15px : 13px;
+                    horizontal-stretch: 1;
+                    max-width: 10000px;
+                    clicked => { App.decline(root.r.id); }
+                }
+                Button {
+                    modal: true;
+                    text: "Accept";
+                    icon: Icons.check;
+                    kind: 1;
+                    height: Theme.touch ? 50px : 38px;
+                    font-size: Theme.touch ? 15px : 13px;
+                    horizontal-stretch: 1.4;
+                    max-width: 10000px;
+                    clicked => { App.accept(root.r.id, root.mine); }
+                }
+            }
+        }
+    }
+}
+
+component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    background: Theme.scrim;
+    // Swallow clicks behind the dialog.
+    TouchArea {}
+    Panel {
+        width: min(400px, root.width - 48px);
+        height: lay.preferred-height;
+        border-radius: Theme.touch ? 32px : Theme.radius;
+        lay := VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+            Text { text: root.title; color: Theme.text; font-size: Theme.heading + 1px; font-weight: 500; wrap: word-wrap; }
+            if root.text != "": Text { text: root.text; color: Theme.secondary; font-size: Theme.small; wrap: word-wrap; }
+            @children
+        }
+    }
+}
+
+component Pages inherits Rectangle {
+    if App.page == 0: SendPage { }
+    if App.page == 1: TransfersPage { }
+    if App.page == 2: HistoryPage { }
+    if App.page == 3: SettingsPage { }
+}
+
+export component MainWindow inherits Window {
+    title: "Zipp";
+    icon: @image-url("../../../assets/icon.png");
+    min-width: Theme.touch ? 0px : 640px;
+    min-height: Theme.touch ? 0px : 460px;
+    preferred-width: 820px;
+    preferred-height: 600px;
+    background: Theme.background;
+    default-font-family: "Geist";
+    default-font-size: Theme.body;
+    forward-focus: keys;
+    // A phone, or a window too narrow for the pages' pill at the top: the pages along the bottom.
+    out property <bool> compact: self.width < 600px;
+    // For tabs the system draws (on iOS): whether something covers the page, and the room the
+    // system keeps at the bottom (the home bar).
+    out property <bool> modal: root.dialog || App.arrival-open;
+    // A dialog over the page (the arrival cards aren't one: they sit beside it).
+    property <bool> dialog: App.requests.length > 0 || App.address-open || App.code-open || App.found-open;
+    out property <length> bottom-inset: self.safe-area-insets.bottom;
+    property <int> page-now: App.page;
+    property <int> active-now: App.active-count;
+    changed compact => { App.chrome-changed(); }
+    // When the last dialog closes, focus comes back to the window, so its shortcuts work at once.
+    changed modal => { Modal.open = self.modal; App.chrome-changed(); if !self.modal { keys.focus(); } }
+    changed bottom-inset => { App.chrome-changed(); }
+    // A page change takes the focused control with it, unless the focus is on a page in the
+    // sidebar: back to the window then, so its shortcuts keep working.
+    changed page-now => { App.chrome-changed(); if !Modal.open && !Modal.on-nav { keys.focus(); } }
+    changed active-now => { App.chrome-changed(); }
+
+    // Holds the whole window, the dialogs included, so Escape reaches it from any control in one.
+    keys := FocusScope {
+        // Shortcuts only: never a stop when tabbing round the window.
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            // Not behind a dialog: the page under it stays as it was.
+            if e.modifiers.control && !e.modifiers.alt && !root.dialog {
+                if e.text == "1" { App.navigate(0); return accept; }
+                if e.text == "2" { App.navigate(1); return accept; }
+                if e.text == "3" { App.navigate(2); return accept; }
+                if e.text == "," { App.navigate(3); return accept; }
+            }
+            if e.text == Key.F5 && !root.dialog { App.refresh(); return accept; }
+            if e.text == Key.Escape {
+                if App.found-open { App.found-cancel(); return accept; }
+                if App.code-open { App.code-open = false; App.close-code(); return accept; }
+                if App.address-open { App.address-open = false; return accept; }
+                if App.staged-count > 0 { App.clear-staged(); return accept; }
+            }
+            reject
+        }
+
+        // A computer: the pages in a sidebar, and the page on a panel beside it, a step up from
+        // the window.
+        if !root.compact: HorizontalLayout {
+            Sidebar { }
+            VerticalLayout {
+                padding-top: 8px;
+                padding-right: 8px;
+                padding-bottom: 8px;
+                Rectangle {
+                    background: Theme.surface;
+                    border-radius: Theme.radius;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+                    Pages { }
+                }
+            }
+        }
+        // Narrow (a phone): everything clear of the notch and the home bar. With the system's own
+        // tabs, the page runs to the bottom edge and scrolls under them.
+        if root.compact: VerticalLayout {
+            padding-top: root.safe-area-insets.top;
+            padding-left: root.safe-area-insets.left;
+            padding-right: root.safe-area-insets.right;
+            Pages { vertical-stretch: 1; }
+            if !App.native-tabs: Rectangle { height: 74px + root.safe-area-insets.bottom; }
+        }
+        if root.compact && !App.native-tabs: NavPill {
+            labelled: root.width >= 480px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 14px - root.safe-area-insets.bottom;
+        }
+
+        // What's arriving, under any request: on a phone a sheet, on a computer cards in the
+        // corner, the newest at the bottom.
+        if App.arrival-open && Theme.touch: Rectangle {
+            background: Theme.scrim;
+            TouchArea {}
+            ArriveSheet {
+                a: App.arrival;
+                x: 10px;
+                width: parent.width - 20px;
+                y: parent.height - self.height - 10px;
+            }
+        }
+        if !Theme.touch && App.cards.length > 0: stack := VerticalLayout {
+            // The height for the stack, and how many cards fit in it: the newest needs about 250px
+            // with a small picture, each folded one above it about 110px with the gap.
+            // Kept below the page's heading, so the stack never covers it.
+            property <length> room: root.height - 100px;
+            property <int> shown: clamp(1 + Math.floor((self.room - 250px) / 110px), 1, App.cards.length);
+            x: parent.width - self.width - 16px;
+            y: parent.height - self.height - 18px;
+            width: min(360px, parent.width - 32px);
+            height: self.preferred-height;
+            spacing: 0px;
+            // A band of the page's colour above the top card, so nothing behind is cut off right at its edge.
+            Rectangle { height: 8px; background: Theme.surface; }
+            // Older cards that don't fit fold to nothing (they stay in Transfers), in the order
+            // their `keep` says.
+            for c[i] in App.cards: slot := Rectangle {
+                property <bool> on: i == App.cards.length - 1 || c.keep < stack.shown - 1;
+                height: self.on ? card.height + (i < App.cards.length - 1 ? 8px : 0px) : 0px;
+                visible: self.on;
+                // The gap under a card, in the page's own colour, so no sliver of what's behind shows.
+                if i < App.cards.length - 1: Rectangle { y: card.height; height: 8px; background: Theme.surface; }
+                card := ArriveCard {
+                    y: 0px;
+                    width: slot.width;
+                    a: c;
+                    // Only the newest shows its picture, and only as tall as the window has room for.
+                    compact: i < App.cards.length - 1;
+                    hero-max: clamp(stack.room - 118px - (stack.shown - 1) * 110px, 120px, 340px);
+                    // One clear step up from the page it floats over.
+                    background: Theme.dark ? Theme.soft : Theme.card;
+                    border-color: Theme.dark ? #ffffff24 : #00000026;
+                    cancel(id) => { App.arrival-cancel(id); }
+                    put-away(id) => { if c.state == 0 { App.arrival-hide(id); } else { App.arrival-dismiss(id); } }
+                    open(id) => { App.arrival-open-all(id); }
+                    reveal(id) => { App.arrival-reveal(id); }
+                    show(id, i) => { App.arrival-show(id, i); }
+                }
+            }
+        }
+
+        if App.address-open: Dialog {
+
+            visible: App.requests.length == 0 || Theme.touch;
+            // The whole window, so its scrim dims the page (a component would otherwise take its own size).
+            width: parent.width;
+            height: parent.height;
+            title: "Add a device";
+            text: "Enter its address or paste a Zipp code. Use this for a device that doesn't show up by itself, such as one across a VPN. Its address is in its Settings.";
+            field := TextField {
+                modal: App.requests.length == 0;
+                placeholder: "192.168.1.20, name:port or a Zipp code";
+                enabled: !App.address-busy;
+                init => { self.focus-input(); }
+                // A request that came in on top has gone: back to typing.
+                property <int> asks: App.requests.length;
+                changed asks => { if self.asks == 0 { self.focus-input(); } }
+                // Only Enter adds: leaving the field (Tab to Cancel) mustn't start connecting.
+                accepted(t) => { if t != "" { App.add-address(t); } }
+            }
+            if App.address-error != "": Text { text: App.address-error; color: Theme.danger; font-size: Theme.small; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Button { modal: App.requests.length == 0; text: "Cancel"; clicked => { App.address-open = false; } }
+                Button { modal: App.requests.length == 0; text: App.address-busy ? "Connecting…" : "Add"; kind: 1; enabled: !App.address-busy && field.text != ""; clicked => { App.add-address(field.text); } }
+            }
+        }
+
+        // This device's codes, and a code read off another device: like a request, a sheet from the
+        // bottom on a phone and a panel in the middle on a computer.
+        if App.code-open || App.found-open: Rectangle {
+            // Out of sight while a request sits on top, so none of it shows past the request's edges.
+            visible: App.requests.length == 0 || Theme.touch;
+            background: Theme.scrim;
+            TouchArea {}
+            if App.code-open && Theme.touch: CodeSheet {
+                x: 10px;
+                width: parent.width - 20px;
+                y: parent.height - self.height - 10px;
+            }
+            if App.code-open && !Theme.touch: CodeSheet {
+                width: min(440px, parent.width - 48px);
+                // About 310px of the sheet is not the QR code.
+                qr: clamp(parent.height - 32px - 310px, 112px, 196px);
+                x: (parent.width - self.width) / 2;
+                y: max(16px, (parent.height - self.height) / 2);
+            }
+            if App.found-open && !App.code-open && Theme.touch: FoundSheet {
+                x: 10px;
+                width: parent.width - 20px;
+                y: parent.height - self.height - 10px;
+            }
+            if App.found-open && !App.code-open && !Theme.touch: FoundSheet {
+                width: min(420px, parent.width - 48px);
+                x: (parent.width - self.width) / 2;
+                y: max(16px, (parent.height - self.height) / 2);
+            }
+        }
+
+        // Incoming requests float over whatever page or dialog is open, one at a time. (Drawn last,
+        // so on top; while one is up, the dialogs under it give up the keyboard.)
+        if App.requests.length > 0: Rectangle {
+            background: Theme.scrim;
+            TouchArea {}
+            if Theme.touch: RequestSheet {
+                r: App.requests[0];
+                others: App.requests.length - 1;
+                x: 10px;
+                width: parent.width - 20px;
+                y: parent.height - self.height - 10px;
+            }
+            if !Theme.touch: RequestSheet {
+                r: App.requests[0];
+                others: App.requests.length - 1;
+                room: parent.height - 32px;
+                width: min(420px, parent.width - 48px);
+                x: (parent.width - self.width) / 2;
+                y: max(16px, (parent.height - self.height) / 2);
+            }
+        }
+
+        if App.drop-hover: VerticalLayout {
+            padding: 12px;
+            Rectangle {
+                background: Theme.background.with-alpha(0.88);
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.text.with-alpha(0.3);
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 0px;
+                    HorizontalLayout { alignment: center; Disc { icon: Icons.tray-down; size: 56px; } }
+                    Rectangle { height: 14px; }
+                    Text { text: "Drop to choose a device"; color: Theme.text; font-size: 17px; font-weight: 600; horizontal-alignment: center; }
+                    Rectangle { height: 6px; }
+                    Text { text: "Then pick where it goes."; color: Theme.secondary; font-size: 12.5px; horizontal-alignment: center; }
+                }
+            }
+        }
+
+        // A short message at the bottom of the window: above the tabs on a phone.
+        if App.toast != "": Panel {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - (!root.compact ? 22px : App.native-tabs ? App.bottom-space + 10px : 82px + root.safe-area-insets.bottom);
+            width: min(t.preferred-width + 36px, parent.width - 48px);
+            height: Theme.touch ? 44px : 38px;
+            border-radius: Theme.touch ? self.height / 2 : 10px;
+            t := Text {
+                text: App.toast;
+                color: Theme.text;
+                font-size: Theme.touch ? 14px : 12.5px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

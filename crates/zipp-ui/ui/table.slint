@@ -1,0 +1,127 @@
+// Scrolling: a thin scroll bar that floats over the content and widens under the pointer.
+
+import { Theme, Icons } from "theme.slint";
+import { Icon } from "widgets.slint";
+
+component ScrollBar inherits Rectangle {
+    in property <bool> horizontal;
+    // How far the content can move (content size minus the visible size). Nothing to scroll at 0.
+    in property <length> maximum;
+    in property <length> page-size;
+    // The Flickable's content-x or content-y: 0 at the start, -maximum at the end.
+    in-out property <length> value;
+    callback scrolled();
+
+    property <bool> active: ta.has-hover || ta.pressed;
+    property <length> track: (horizontal ? self.width : self.height) - 12px;
+    property <length> thumb-len: max(32px, track * page-size / max(1px, maximum + page-size));
+    property <length> thumb-pos: 6px + (track - thumb-len) * clamp(-value / max(1px, maximum), 0, 1);
+    property <length> thick: active ? 6px : 4px;
+    animate thick { duration: Theme.quick; easing: ease-out; }
+
+    visible: maximum > 0.5px;
+    
+    Rectangle {
+        x: root.horizontal ? root.thumb-pos : parent.width - root.thick - 3px;
+        y: root.horizontal ? parent.height - root.thick - 3px : root.thumb-pos;
+        width: root.horizontal ? root.thumb-len : root.thick;
+        height: root.horizontal ? root.thick : root.thumb-len;
+        border-radius: root.thick / 2;
+        background: Theme.text.with-alpha(ta.pressed ? 0.4 : root.active ? 0.3 : 0.16);
+        animate background { duration: Theme.quick; }
+    }
+
+    ta := TouchArea {
+        property <length> start-value;
+        property <length> start-pos;
+        function at() -> length { return root.horizontal ? self.mouse-x : self.mouse-y; }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                // A click on the track, not the thumb, moves a page toward the pointer.
+                if self.at() < root.thumb-pos {
+                    root.value = min(0px, root.value + root.page-size);
+                    root.scrolled();
+                } else if self.at() > root.thumb-pos + root.thumb-len {
+                    root.value = max(-root.maximum, root.value - root.page-size);
+                    root.scrolled();
+                }
+                self.start-value = -root.value;
+                self.start-pos = self.at();
+            }
+        }
+        moved => {
+            if self.pressed && root.maximum > 0 {
+                root.value = -clamp(self.start-value + (self.at() - self.start-pos) * root.maximum / max(1px, root.track - root.thumb-len), 0px, root.maximum);
+                root.scrolled();
+            }
+        }
+        scroll-event(e) => {
+            if root.horizontal && e.delta-x != 0 {
+                root.value = clamp(root.value + e.delta-x, -root.maximum, 0px);
+                return accept;
+            }
+            if !root.horizontal && e.delta-y != 0 {
+                root.value = clamp(root.value + e.delta-y, -root.maximum, 0px);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// Same properties as the standard ScrollView, so it can stand in for it.
+export component ScrollView inherits Rectangle {
+    out property <length> visible-width <=> flick.width;
+    out property <length> visible-height <=> flick.height;
+    in-out property <length> content-height <=> flick.content-height;
+    in-out property <length> content-x <=> flick.content-x;
+    in-out property <length> content-y <=> flick.content-y;
+    callback scrolled <=> flick.flicked;
+    min-width: 50px;
+    min-height: 50px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    preferred-width: 100%;
+    preferred-height: 100%;
+
+    // Vertical scrolling only: the content is laid out at the visible width, so long text wraps
+    // instead of pushing the page sideways.
+    flick := Flickable {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        @children
+    }
+    vbar := ScrollBar {
+        horizontal: false;
+        x: parent.width - self.width;
+        y: 0;
+        width: 12px;
+        height: hbar.visible ? parent.height - 12px : parent.height;
+        maximum: flick.content-height - flick.height;
+        page-size: flick.height;
+        value <=> flick.content-y;
+        scrolled => { flick.flicked(); }
+    }
+    hbar := ScrollBar {
+        horizontal: true;
+        x: 0;
+        y: parent.height - self.height;
+        width: vbar.visible ? parent.width - 12px : parent.width;
+        height: 12px;
+        maximum: flick.content-width - flick.width;
+        page-size: flick.width;
+        value <=> flick.content-x;
+        scrolled => { flick.flicked(); }
+    }
+}
+
+// The name matters: Slint only creates the rows in view for a `for` inside a component called
+// ListView.
+export component ListView inherits ScrollView {
+    accessible-role: list;
+    @children
+}
+

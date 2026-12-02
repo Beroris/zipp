@@ -1,0 +1,254 @@
+// Everything the views show, filled in by the controller (src/lib.rs), and everything they can ask
+// for. The views hold no state of their own beyond what's on screen.
+
+export struct DeviceRow {
+    id: string,
+    name: string,
+    // 0 unknown, 1 desktop, 2 laptop, 3 phone, 4 tablet
+    kind: int,
+    online: bool,
+    // One of this person's own devices: it sends without asking.
+    trusted: bool,
+    // Worth trying to send to: seen now, or one of your own with an address to try. A phone
+    // never announces itself (iOS doesn't let apps), so it's reached where it was last.
+    reachable: bool,
+    // "192.168.1.20", "Last seen at 192.168.1.20", "Not seen on the network right now"
+    detail: string,
+    short-id: string,
+}
+
+export struct TransferRow {
+    id: int,
+    incoming: bool,
+    title: string,
+    // "To Desk PC" / "From Alex's laptop"
+    peer: string,
+    progress: float,
+    // "3 files · 2.4 GB"
+    size: string,
+    // While moving: "1.2 GB of 2.4 GB", "48.2 MB/s", "about 2 min left" (any may be empty).
+    moved: string,
+    rate: string,
+    left: string,
+    // Moving, but the connection dropped and it's trying again.
+    reconnecting: bool,
+    // "Waiting for Desk PC to accept", "12.4 MB/s · about 2 min left", "Done · 2.1 GB"
+    status: string,
+    // 0 preparing/connecting/waiting, 1 transferring, 2 done, 3 failed, 4 cancelled or declined
+    state: int,
+    can-cancel: bool,
+    can-retry: bool,
+    can-open: bool,
+}
+
+export struct RequestRow {
+    id: int,
+    peer: string,
+    peer-short-id: string,
+    trusted: bool,
+    title: string,
+    // "3 files · 2.10 GB"
+    detail: string,
+    // The first few file names, and how many more there are.
+    files: [string],
+    more: int,
+    // "482 913": the sender shows the same while it waits. Also in halves, to show apart.
+    code: string,
+    code-a: string,
+    code-b: string,
+}
+
+// One tile of what's arriving: a preview once it's here, or a placeholder.
+export struct Preview {
+    image: image,
+    ready: bool,
+    // 0 any other file, 1 photo, 2 video
+    media: int,
+    // The one arriving right now: a ring that fills.
+    now: bool,
+}
+
+// A transfer coming in, as the sheet (on a phone) or a card (on a computer) shows it.
+export struct ArrivalRow {
+    id: int,
+    // "Main PC"
+    from: string,
+    // "12 photos and videos"
+    title: string,
+    // "Holiday · 1.4 GB"
+    detail: string,
+    // 0 arriving, 1 arrived, 2 didn't arrive (`status` says why)
+    state: int,
+    status: string,
+    percent: int,
+    progress: float,
+    // "920 MB of 1.4 GB" and "82 MB/s · 6 s left"
+    moved: string,
+    left: string,
+    tiles: [Preview],
+    // Files beyond the tiles, for a "+5" tile; 0 for none.
+    more: int,
+    // Previews of what arrived, to swipe through.
+    heroes: [image],
+    // "On My iPhone › Zipp › Holiday", "Downloads › Holiday"
+    place: string,
+    // There are photos or videos that could go into the photo library.
+    can-save: bool,
+    // In a stack of cards, which to keep when there isn't room for all: 0 first. Ones still
+    // arriving come before finished ones, so a Cancel stays in view; the newest is always kept.
+    keep: int,
+}
+
+export struct HistoryRow {
+    index: int,
+    title: string,
+    peer: string,
+    when: string,
+    detail: string,
+    ok: bool,
+    incoming: bool,
+    can-open: bool,
+}
+
+export global App {
+    in-out property <int> page;
+    // The system draws the tabs itself (iOS, in its glass), floating over the bottom of the page:
+    // pages leave `bottom-space` free under their last line so it can scroll clear of them.
+    in property <bool> native-tabs;
+    in property <length> bottom-space;
+    // The page, the count on the Transfers tab, the window's width or whether something covers
+    // it changed: the system's tabs follow.
+    callback chrome-changed();
+
+    in property <[DeviceRow]> devices;
+    in property <[TransferRow]> transfers;
+    in property <[RequestRow]> requests;
+    in property <[HistoryRow]> history;
+    in property <int> active-count;
+    in property <int> online-count;
+
+    // This device.
+    in property <string> device-name;
+    in property <string> device-short-id;
+    in property <string> device-id;
+    // Where other devices can reach this one, or "" with no network.
+    in property <string> device-address;
+    in property <string> status-line;
+
+    // Files waiting for a device to be picked (dropped on the window, or sent from Explorer).
+    in property <int> staged-count;
+    in property <string> staged-title;
+    // What's staged is a web page (from a phone's share sheet), not files.
+    in property <bool> staged-link;
+    in property <bool> drop-hover;
+
+    // Add a device by address.
+    in-out property <bool> address-open;
+    in property <bool> address-busy;
+    in property <string> address-error;
+
+    // Zipp codes, as QR codes. `code-tab`: 0 add a device, 1 receive once, 2 share a link.
+    in-out property <bool> code-open;
+    in-out property <int> code-tab;
+    in property <image> code-image;
+    // "Works once · expires in 4:06", and how much of its life is left (1 to 0).
+    in property <string> code-left;
+    in property <float> code-fraction;
+    // Shared as a link: its QR code, address, "Sharing 3 files" and "2.4 GB · 2 downloads".
+    in property <bool> sharing;
+    in property <image> share-image;
+    in property <string> share-url;
+    in property <string> share-title;
+    in property <string> share-detail;
+    in property <bool> can-scan;
+    // A code read off another device, waiting for a yes. `found-purpose`: 0 add a device, 1
+    // send once. `found-detail`: "Windows PC · L7OR-NO4J".
+    in-out property <bool> found-open;
+    in property <int> found-purpose;
+    in property <string> found-name;
+    in property <int> found-kind;
+    in property <string> found-detail;
+    in property <bool> found-busy;
+    in property <string> found-error;
+
+    // What's arriving: on a phone the newest one as a sheet, on a computer cards in the corner of
+    // the window (Windows puts them in windows of their own, in the corner of the screen).
+    in property <bool> arrival-open;
+    in property <ArrivalRow> arrival;
+    in property <[ArrivalRow]> cards;
+    callback arrival-cancel(int);
+    // Out of the way for now: it carries on, and shows in Transfers.
+    callback arrival-hide(int);
+    callback arrival-dismiss(int);
+    callback arrival-open-all(int);
+    callback arrival-reveal(int);
+    callback arrival-save(int);
+    callback arrival-share(int);
+    // One preview, full size: (arrival, which of its heroes).
+    callback arrival-show(int, int);
+
+    // A short message at the bottom of the window ("Device added").
+    in property <string> toast;
+
+    // Settings.
+    in-out property <string> set-name;
+    in property <string> set-download-dir;
+    in-out property <int> set-receive-mode;
+    in-out property <bool> set-visible;
+    in-out property <bool> set-keep-history;
+    /// Whether this platform has a tray (or menu bar) icon to keep running in.
+    in property <bool> has-tray: true;
+    in-out property <bool> set-close-to-tray;
+    in-out property <bool> set-launch-at-login;
+    in-out property <bool> set-notifications;
+    in-out property <bool> set-open-when-received;
+    in property <string> version;
+
+    callback navigate(int);
+    callback send-files(string);
+    callback send-folder(string);
+    // Whatever the person picks: on a phone, photos and videos, the camera, files or a folder.
+    callback send-any(string);
+    callback send-clipboard(string);
+    callback send-staged(string);
+    // Pick files to send, then a device.
+    callback choose-files();
+    callback clear-staged();
+    callback forget(string);
+    callback refresh();
+    callback add-address(string);
+    // The request, and whether to mark the sender as one of this person's own devices.
+    callback accept(int, bool);
+    callback decline(int);
+    callback cancel(int);
+    callback retry(int);
+    callback open-transfer(int);
+    callback reveal-transfer(int);
+    callback dismiss-transfer(int);
+    callback clear-finished();
+    callback clear-history();
+    callback open-history(int);
+    callback reveal-history(int);
+    callback choose-download-dir();
+    callback open-download-dir();
+    callback settings-changed();
+    callback copy-id();
+    callback copy-address();
+    // Zipp codes. Opening shows a fresh code on that tab; closing takes codes off show and stops
+    // sharing.
+    callback open-code(int);
+    callback close-code();
+    callback code-tab-changed(int);
+    callback new-code();
+    callback copy-code();
+    // Once a second while a code shows, to count down (and renew it when it runs out).
+    callback code-tick();
+    callback share-staged();
+    callback share-pick();
+    callback copy-share();
+    callback stop-share();
+    // Read a code with the camera.
+    callback scan();
+    callback found-confirm();
+    callback found-cancel();
+}

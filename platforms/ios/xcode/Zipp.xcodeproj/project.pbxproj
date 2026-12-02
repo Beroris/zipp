@@ -1,0 +1,368 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5A1000000000000000000034 /* ZippLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1000000000000000000030 /* ZippLive.swift */; };
+		5A1000000000000000000035 /* ZippActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1000000000000000000031 /* ZippActivity.swift */; };
+		5A1000000000000000000036 /* ZippLive.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A1000000000000000000033 /* ZippLive.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		5A1000000000000000000050 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1000000000000000000051 /* ShareViewController.swift */; };
+		5A1000000000000000000056 /* ZippShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A1000000000000000000053 /* ZippShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5A100000000000000000003A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A1000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5A1000000000000000000040;
+			remoteInfo = ZippLive;
+		};
+		5A100000000000000000005A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5A1000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5A1000000000000000000060;
+			remoteInfo = ZippShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5A1000000000000000000039 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5A1000000000000000000036 /* ZippLive.appex in Embed Foundation Extensions */,
+				5A1000000000000000000056 /* ZippShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		5A1000000000000000000011 /* Zipp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Zipp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A1000000000000000000030 /* ZippLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ZippLive.swift; path = ../widget/ZippLive.swift; sourceTree = SOURCE_ROOT; };
+		5A1000000000000000000031 /* ZippActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ZippActivity.swift; path = ../swift/ZippActivity.swift; sourceTree = SOURCE_ROOT; };
+		5A1000000000000000000032 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = ../widget/Info.plist; sourceTree = SOURCE_ROOT; };
+		5A1000000000000000000033 /* ZippLive.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ZippLive.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A1000000000000000000051 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ShareViewController.swift; path = ../share/ShareViewController.swift; sourceTree = SOURCE_ROOT; };
+		5A1000000000000000000052 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = ../share/Info.plist; sourceTree = SOURCE_ROOT; };
+		5A1000000000000000000053 /* ZippShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ZippShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5A1000000000000000000038 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A1000000000000000000058 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5A1000000000000000000003 = {
+			isa = PBXGroup;
+			children = (
+				5A1000000000000000000043 /* Live Activity */,
+				5A1000000000000000000063 /* Share Extension */,
+				5A1000000000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5A1000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5A1000000000000000000011 /* Zipp.app */,
+				5A1000000000000000000033 /* ZippLive.appex */,
+				5A1000000000000000000053 /* ZippShare.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		5A1000000000000000000043 /* Live Activity */ = {
+			isa = PBXGroup;
+			children = (
+				5A1000000000000000000030 /* ZippLive.swift */,
+				5A1000000000000000000031 /* ZippActivity.swift */,
+				5A1000000000000000000032 /* Info.plist */,
+			);
+			name = "Live Activity";
+			sourceTree = "<group>";
+		};
+		5A1000000000000000000063 /* Share Extension */ = {
+			isa = PBXGroup;
+			children = (
+				5A1000000000000000000051 /* ShareViewController.swift */,
+				5A1000000000000000000052 /* Info.plist */,
+			);
+			name = "Share Extension";
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5A1000000000000000000010 /* Zipp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A1000000000000000000020;
+			buildPhases = (
+				5A1000000000000000000012 /* Copy the prebuilt app */,
+				5A1000000000000000000039 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5A100000000000000000003B /* PBXTargetDependency */,
+				5A100000000000000000005B /* PBXTargetDependency */,
+			);
+			name = Zipp;
+			productName = Zipp;
+			productReference = 5A1000000000000000000011 /* Zipp.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5A1000000000000000000040 /* ZippLive */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A1000000000000000000041;
+			buildPhases = (
+				5A1000000000000000000037 /* Sources */,
+				5A1000000000000000000038 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ZippLive;
+			productName = ZippLive;
+			productReference = 5A1000000000000000000033 /* ZippLive.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		5A1000000000000000000060 /* ZippShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A1000000000000000000061;
+			buildPhases = (
+				5A1000000000000000000057 /* Sources */,
+				5A1000000000000000000058 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ZippShare;
+			productName = ZippShare;
+			productReference = 5A1000000000000000000053 /* ZippShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5A1000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 5A1000000000000000000002;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5A1000000000000000000003;
+			productRefGroup = 5A1000000000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5A1000000000000000000010 /* Zipp */,
+				5A1000000000000000000040 /* ZippLive */,
+				5A1000000000000000000060 /* ZippShare */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		5A1000000000000000000012 /* Copy the prebuilt app */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Copy the prebuilt app";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# scripts/package-ios.sh --device builds the app; Xcode only signs it (and builds the\n# extensions, which it embeds after this).\nset -e\nsrc=\"$SRCROOT/../../../dist/ios/Zipp.app\"\n[ -x \"$src/Zipp\" ] || { echo \"error: run sh scripts/package-ios.sh --device first\"; exit 1; }\nrsync -a --delete --exclude Info.plist --exclude _CodeSignature --exclude embedded.mobileprovision --exclude PlugIns \"$src/\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME/\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5A1000000000000000000037 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5A1000000000000000000034 /* ZippLive.swift in Sources */,
+				5A1000000000000000000035 /* ZippActivity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A1000000000000000000057 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5A1000000000000000000050 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5A100000000000000000003B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5A1000000000000000000040 /* ZippLive */;
+			targetProxy = 5A100000000000000000003A /* PBXContainerItemProxy */;
+		};
+		5A100000000000000000005B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5A1000000000000000000060 /* ZippShare */;
+			targetProxy = 5A100000000000000000005A /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		5A1000000000000000000021 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SDKROOT = iphoneos;
+				ZIPP_BUNDLE_ID = com.beroris.zipp;
+			};
+			name = Release;
+		};
+		5A1000000000000000000022 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(SRCROOT)/../../../dist/ios/Zipp.app/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIPP_BUNDLE_ID)";
+				PRODUCT_NAME = Zipp;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		5A1000000000000000000042 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1.0.0;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(SRCROOT)/../widget/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIPP_BUNDLE_ID).live";
+				PRODUCT_NAME = ZippLive;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		5A1000000000000000000062 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1.0.0;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(SRCROOT)/../share/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZIPP_BUNDLE_ID).share";
+				PRODUCT_NAME = ZippShare;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5A1000000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A1000000000000000000021 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5A1000000000000000000020 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A1000000000000000000022 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5A1000000000000000000041 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A1000000000000000000042 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5A1000000000000000000061 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5A1000000000000000000062 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 5A1000000000000000000001 /* Project object */;
+}

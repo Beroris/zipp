@@ -1,0 +1,165 @@
+import { Theme, Icons } from "theme.slint";
+import { App } from "state.slint";
+import { Icon, Button, IconButton, Card, Toggle, Segmented, SettingRow, StackedRow, Divider, TextField, Caps } from "widgets.slint";
+import { ScrollView } from "table.slint";
+
+// A panel of settings under a small heading, the rows split by hairlines.
+component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 8px;
+    Caps { text: root.title; padding-left: 2px; }
+    Card {
+        height: lay.preferred-height;
+        lay := VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 2px;
+            @children
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    property <bool> compact: Theme.touch || self.width < 560px;
+    property <string> receive-text: App.set-receive-mode == 0 ? "Any nearby device can ask. You approve each transfer, except from your own devices." : App.set-receive-mode == 1 ? "Only your own devices can send. To add one, choose Everyone, send from it, and turn on \"Mark as mine\"." : "Nobody can send to this device.";
+    ScrollView {
+        VerticalLayout {
+            padding-left: Theme.gutter;
+            padding-right: Theme.gutter;
+            padding-top: 22px;
+            padding-bottom: 24px + App.bottom-space;
+            spacing: 18px;
+            alignment: start;
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: "Settings"; color: Theme.text; font-size: Theme.title; font-weight: 600; letter-spacing: Theme.title-spacing; }
+                Text { text: "Changes are saved as you make them."; color: Theme.secondary; font-size: 12.5px; }
+            }
+
+            Group {
+                title: "This device";
+                if !root.compact: SettingRow {
+                    title: "Name";
+                    description: "What other devices see.";
+                    TextField {
+                        width: 220px;
+                        text <=> App.set-name;
+                        placeholder: App.device-name;
+                        committed => { App.settings-changed(); }
+                    }
+                }
+                if root.compact: StackedRow {
+                    title: "Name";
+                    description: "What other devices see.";
+                    TextField {
+                        text <=> App.set-name;
+                        placeholder: App.device-name;
+                        committed => { App.settings-changed(); }
+                    }
+                }
+                Divider { }
+                SettingRow {
+                    title: "Device ID";
+                    description: "Unique to this device. No other device can use it.";
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: App.device-short-id; color: Theme.text; font-size: Theme.body; font-weight: 500; vertical-alignment: center; }
+                        IconButton { icon: Icons.clipboard; tip: "Copy the full ID"; clicked => { App.copy-id(); } }
+                    }
+                }
+                Divider { }
+                SettingRow {
+                    title: "Address";
+                    description: App.device-address != "" ? (Theme.touch ? "For \"Add by address\"" : "For \"Add device\"") + " on a device that doesn't find this one." : "Not connected to a network.";
+                    if App.device-address != "": HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: App.device-address; color: Theme.text; font-size: Theme.body; font-weight: 500; vertical-alignment: center; }
+                        IconButton { icon: Icons.clipboard; tip: "Copy the address"; clicked => { App.copy-address(); } }
+                    }
+                }
+            }
+
+            Group {
+                title: "Receiving";
+                if !root.compact: SettingRow {
+                    title: "Receive from";
+                    description: root.receive-text;
+                    Segmented {
+                        options: ["Everyone", "My devices", "Nobody"];
+                        selected <=> App.set-receive-mode;
+                        label: "Receive from";
+                        changed => { App.settings-changed(); }
+                    }
+                }
+                if root.compact: StackedRow {
+                    title: "Receive from";
+                    description: root.receive-text;
+                    Segmented {
+                        options: ["Everyone", "My devices", "Nobody"];
+                        selected <=> App.set-receive-mode;
+                        label: "Receive from";
+                        changed => { App.settings-changed(); }
+                    }
+                }
+                Divider { }
+                SettingRow {
+                    title: "Visible to nearby devices";
+                    description: "When off, other devices can't find this one, but your own devices that know its address can still send.";
+                    Toggle { checked <=> App.set-visible; label: "Visible to nearby devices"; toggled => { App.settings-changed(); } }
+                }
+                Divider { }
+                SettingRow {
+                    title: "Save files to";
+                    // A phone keeps them in the app's own folder, which the Files app shows.
+                    description: Theme.touch ? "Zipp's folder in the Files app." : App.set-download-dir;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        IconButton { icon: Icons.open; tip: "Open the folder"; clicked => { App.open-download-dir(); } }
+                        if !Theme.touch: Button { text: "Change"; clicked => { App.choose-download-dir(); } }
+                    }
+                }
+                if !Theme.touch: Divider { }
+                if !Theme.touch: SettingRow {
+                    title: "Open the folder when files arrive";
+                    Toggle { checked <=> App.set-open-when-received; label: "Open the folder when files arrive"; toggled => { App.settings-changed(); } }
+                }
+            }
+
+            // Nothing here applies to a phone, where the app pauses in the background.
+            if !Theme.touch: Group {
+                title: "In the background";
+                if App.has-tray: SettingRow {
+                    title: "Keep receiving when the window is closed";
+                    description: "Zipp stays in the notification area, using almost nothing until something arrives.";
+                    Toggle { checked <=> App.set-close-to-tray; label: "Keep receiving when the window is closed"; toggled => { App.settings-changed(); } }
+                }
+                if App.has-tray: Divider { }
+                if App.has-tray: SettingRow {
+                    title: "Start when you sign in";
+                    description: "Starts in the notification area, without opening the window.";
+                    Toggle { checked <=> App.set-launch-at-login; label: "Start when you sign in"; toggled => { App.settings-changed(); } }
+                }
+                if App.has-tray: Divider { }
+                SettingRow {
+                    title: "Notifications";
+                    description: "Tell me when someone wants to send, and when files arrive.";
+                    Toggle { checked <=> App.set-notifications; label: "Notifications"; toggled => { App.settings-changed(); } }
+                }
+            }
+
+            Group {
+                title: "Privacy";
+                SettingRow {
+                    title: "Keep a history";
+                    description: "Names, sizes and devices of past transfers. Turning it off clears it.";
+                    Toggle { checked <=> App.set-keep-history; label: "Keep a history"; toggled => { App.settings-changed(); } }
+                }
+            }
+
+            Text {
+                text: "Zipp " + App.version;
+                color: Theme.tertiary;
+                font-size: Theme.small;
+            }
+        }
+    }
+}

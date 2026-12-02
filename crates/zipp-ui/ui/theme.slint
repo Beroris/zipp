@@ -1,0 +1,145 @@
+// Colours, type and motion shared by every view, the same as the iPhone app's: pure greys with no
+// blue in them, hairline rims, small radii, and the icon's orange kept for the one main action on
+// a page and for progress.
+
+export global Theme {
+    in-out property <bool> dark: true;
+    // A phone or tablet: bigger type and controls a finger can hit.
+    in-out property <bool> touch: false;
+    in-out property <bool> motion: true;
+    in-out property <bool> high-contrast: false;
+
+    // The icon's orange.
+    out property <color> accent: dark ? #f97316 : #ea580c;
+    out property <color> accent-text: dark ? #fdba74 : #c2410c;
+    out property <color> on-accent: #160c04;
+    out property <color> accent-soft: accent.with-alpha(dark ? 0.14 : 0.10);
+    out property <color> accent-fill: accent.with-alpha(dark ? 0.30 : 0.22);
+
+    // The window behind everything: the sidebar sits straight on it.
+    out property <color> background: dark ? #0c0c0c : #f3f3f3;
+    // The page, a step up from the window.
+    out property <color> surface: dark ? #121212 : #fcfcfc;
+    // Panels that float or sit in the page: sheets, menus, setting groups.
+    out property <color> card: dark ? #181818 : #ffffff;
+    // One step deeper, for a sunken area inside a panel (the check code).
+    out property <color> well: dark ? #0e0e0e : #f4f4f4;
+    // Icon tiles and other quiet fills.
+    out property <color> soft: dark ? #1d1d1d : #efefef;
+    out property <color> raised: dark ? #242424 : #e7e7e7;
+    out property <color> field: dark ? #0e0e0e : #ffffff;
+    out property <color> text: dark ? #ededed : #1a1a1a;
+    out property <color> secondary: dark ? #a3a3a3 : #5f5f5f;
+    out property <color> tertiary: dark ? #767676 : #8a8a8a;
+    // Hairlines: between rows, and the rim of anything that floats.
+    out property <color> divider: dark ? #ffffff0f : #0000000f;
+    out property <color> edge: dark ? #ffffff17 : #00000017;
+    out property <color> hover: dark ? #ffffff0d : #0000000a;
+    out property <color> pressed: dark ? #ffffff17 : #00000012;
+    // Selected things (the page in the sidebar, a segment): a little lighter than hover.
+    out property <color> selected: dark ? #ffffff12 : #0000000d;
+    // An outlined button at rest.
+    out property <color> control: dark ? #ffffff08 : #ffffff;
+    // The main action: the icon's orange.
+    out property <color> primary: accent;
+    out property <color> on-primary: on-accent;
+    // Progress lines.
+    out property <color> track: dark ? #ffffff14 : #00000012;
+    out property <color> fill: accent;
+    out property <color> knob: #ffffff;
+    out property <color> danger: dark ? #f87171 : #c62828;
+    out property <color> warning: dark ? #f5b042 : #b86e05;
+    out property <color> good: dark ? #4ade80 : #16a34a;
+    out property <color> scrim: dark ? #00000099 : #00000040;
+    out property <color> shadow: dark ? #00000080 : #0000001f;
+    out property <length> shadow-blur: dark ? 28px : 24px;
+    out property <length> shadow-y: dark ? 10px : 8px;
+
+    out property <duration> quick: motion ? 110ms : 0ms;
+    out property <duration> calm: motion ? 220ms : 0ms;
+
+    // Type scale. Geist's line boxes run a little tall, so stacked labels sit 2px tighter.
+    out property <length> body: touch ? 15px : 13px;
+    out property <length> small: touch ? 13px : 12px;
+    out property <length> tiny: 11px;
+    out property <length> heading: touch ? 17px : 15px;
+    // A page's name, at the top of the page.
+    out property <length> title: touch ? 28px : 20px;
+    out property <length> title-spacing: touch ? -0.8px : -0.4px;
+    out property <length> figure: 22px;
+
+    // Panels, and the smaller rounding inside them. Small radii stay smooth under the software
+    // renderer, where a large round edge shows its steps.
+    out property <length> radius: touch ? 18px : 12px;
+    // Menus and other small floating panels.
+    out property <length> radius-menu: touch ? 16px : 10px;
+    out property <length> radius-small: touch ? 12px : 8px;
+    // Buttons and fields.
+    out property <length> radius-control: touch ? 12px : 7px;
+    // The height of buttons and text fields.
+    out property <length> row: touch ? 40px : 30px;
+    // The room either side of a page.
+    out property <length> gutter: touch ? 22px : 28px;
+
+    public pure function meter(v: float) -> color {
+        return high-contrast ? text : fill;
+    }
+}
+
+// Whether a dialog or sheet covers the window. While one does, only controls marked `modal` (the
+// ones in it) take the keyboard, so Tab and Shift+Tab stay in it instead of reaching the page.
+export global Modal {
+    in-out property <bool> open;
+    // Whether a page in the sidebar has the focus: changing page keeps it there.
+    in-out property <bool> on-nav;
+}
+
+// Line icons on a 24-unit grid: round ends and joins, softly rounded corners, drawn at 16px with
+// a 2-unit line (about 1.35px), heavy enough to stay smooth on a 100% display. Original shapes.
+export global Icons {
+    // The pages.
+    out property <string> send: "M12 14.5V4 M7.5 8.5L12 4l4.5 4.5 M4.5 13.5v4.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4.5";
+    out property <string> transfers: "M8 4.5v15 M4.5 16L8 19.5l3.5-3.5 M16 19.5v-15 M12.5 8L16 4.5 19.5 8";
+    out property <string> history: "M4 12a8 8 0 1 0 2.35-5.65L4 8.7 M4 4.5v4.2h4.2 M12 8v4.2l2.8 1.8";
+    out property <string> settings: "M4 7h9 M17 7h3 M15 4.5v5 M4 17h3 M11 17h9 M9 14.5v5";
+    // Kinds of device.
+    out property <string> desktop: "M5 4h14a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M8.5 20h7 M12 16.5V20";
+    out property <string> laptop: "M6 5h12a2 2 0 0 1 2 2v8H4V7a2 2 0 0 1 2-2z M2.5 18.5h19";
+    out property <string> phone: "M8.5 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M11 17.5h2";
+    out property <string> tablet: "M6.5 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M11 17.5h2";
+    out property <string> unknown: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17 M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.7.3-1 .9-1 1.6v.4 M12 16.6a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
+    // What to send.
+    out property <string> file: "M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8z M14 3.5V8h4.5";
+    out property <string> folder: "M3.5 7a2 2 0 0 1 2-2h3.8l2.2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z";
+    out property <string> clipboard: "M9 4.5H7.5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-12a2 2 0 0 0-2-2H15 M10 3h4a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z";
+    out property <string> link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1";
+    out property <string> image: "M6 4.5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z M4 15.5l4.5-4.5 4 4 2.5-2.5 5 5 M15 8.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
+    out property <string> video: "M5.5 6.5h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M15.5 10.5l5-3v9l-5-3";
+    // Arrows and marks.
+    out property <string> arrow-down: "M12 4.5v15 M6.5 14l5.5 5.5 5.5-5.5";
+    out property <string> arrow-up: "M12 19.5v-15 M6.5 10l5.5-5.5 5.5 5.5";
+    out property <string> tray-down: "M12 4v10.5 M7.5 10L12 14.5 16.5 10 M4.5 13.5v4.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4.5";
+    out property <string> chevron-right: "M9.5 6.5l5.5 5.5-5.5 5.5";
+    out property <string> chevron-left: "M14.5 6.5L9 12l5.5 5.5";
+    out property <string> chevron-down: "M6.5 9.5l5.5 5.5 5.5-5.5";
+    out property <string> close: "M6.5 6.5l11 11 M17.5 6.5l-11 11";
+    out property <string> check: "M5.5 12.5l4.2 4.2 8.8-9.4";
+    out property <string> plus: "M12 5v14 M5 12h14";
+    out property <string> more: "M5.5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2 M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2 M18.5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2";
+    out property <string> refresh: "M19.5 12a7.5 7.5 0 1 1-2.2-5.3l2.2 2.1 M19.5 4.5v4.3h-4.3";
+    out property <string> retry: "M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 8.8 M4.5 4.5v4.3h4.3";
+    out property <string> open: "M14 4.5h5.5V10 M19.5 4.5l-7.5 7.5 M10 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V14";
+    out property <string> trash: "M4.5 6.5h15 M9.5 6.5v-2h5v2 M6.5 6.5l.8 12.1a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4l.8-12.1";
+    out property <string> share: "M12 3.5v11 M8 7.5l4-4 4 4 M8 11H6.5a1 1 0 0 0-1 1v7.5a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V12a1 1 0 0 0-1-1H16";
+    out property <string> save-photo: "M12 4.5v10 M8 10.5l4 4 4-4 M4.5 14.5V18a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3.5";
+    // Trust, codes and the network.
+    out property <string> shield: "M12 3.5l7.5 2.8v5.4c0 4.6-3.2 7.6-7.5 8.8c-4.3-1.2-7.5-4.2-7.5-8.8V6.3z";
+    out property <string> shield-check: "M12 3.5l7.5 2.8v5.4c0 4.6-3.2 7.6-7.5 8.8c-4.3-1.2-7.5-4.2-7.5-8.8V6.3z M8.8 12l2.2 2.2 4.2-4.4";
+    out property <string> qr: "M5 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M15 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M5 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z M14 14h2.5v2.5H14z M17.5 17.5H20V20h-2.5z M14.6 19.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2 M19.4 13.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
+    out property <string> scan: "M4 9V6a2 2 0 0 1 2-2h3 M15 4h3a2 2 0 0 1 2 2v3 M20 15v3a2 2 0 0 1-2 2h-3 M9 20H6a2 2 0 0 1-2-2v-3 M7.5 12h9";
+    out property <string> wifi: "M3.5 9.5a12 12 0 0 1 17 0 M6.5 12.8a7.7 7.7 0 0 1 11 0 M9.5 16a3.4 3.4 0 0 1 5 0 M12 18.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
+    out property <string> info: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17 M12 11v5.5 M12 7.2a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
+    out property <string> warning: "M10.3 4.9a2 2 0 0 1 3.4 0l7 12.1a2 2 0 0 1-1.7 3H5a2 2 0 0 1-1.7-3z M12 10v4 M12 16.6a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
+    out property <string> eye: "M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";
+    out property <string> eye-off: "M3.5 3.5l17 17 M10 6.3A9.6 9.6 0 0 1 12 6c4.5 0 8 3.6 9 6-.4 1-1.2 2.2-2.3 3.3 M6.4 7.6C4.6 8.8 3.5 10.5 3 12c1 2.4 4.5 6 9 6 1.6 0 3-.4 4.3-1.1 M9.9 10a3 3 0 0 0 4.1 4.1";
+}

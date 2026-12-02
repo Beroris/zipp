@@ -1,0 +1,18 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="zipp-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f2f36"/><stop offset="1" stop-color="#19191d"/></linearGradient>
+    <linearGradient id="zipp-hi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="zipp-mk" gradientUnits="userSpaceOnUse" x1="0" y1="230" x2="0" y2="800"><stop offset="0" stop-color="#fdba74"/><stop offset="1" stop-color="#f97316"/></linearGradient>
+  </defs>
+  <rect x="72" y="72" width="880" height="880" rx="220" fill="url(#zipp-bg)"/>
+  <rect x="74" y="74" width="876" height="876" rx="218" stroke="#fff" stroke-opacity=".07" stroke-width="4"/>
+  <rect x="74" y="74" width="876" height="876" rx="218" stroke="url(#zipp-hi)" stroke-width="4"/>
+  <g transform="translate(512 512) scale(1.1) translate(-512 -512)">
+    <circle cx="296" cy="412" r="30" fill="url(#zipp-mk)"/>
+    <circle cx="400" cy="412" r="44" fill="url(#zipp-mk)"/>
+    <path d="M524 412L704 412" stroke="url(#zipp-mk)" stroke-width="112" stroke-linecap="round"/>
+    <path d="M320 612L500 612" stroke="#f4f4f5" stroke-width="112" stroke-linecap="round"/>
+    <circle cx="624" cy="612" r="44" fill="#f4f4f5"/>
+    <circle cx="728" cy="612" r="30" fill="#f4f4f5"/>
+  </g>
+</svg>

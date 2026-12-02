@@ -1,0 +1,23 @@
+[package]
+name = "zipp-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Zipp's window (Slint) and the controller behind it. Platform-neutral."
+
+[dependencies]
+zipp-core.workspace = true
+slint.workspace = true
+qrcode = { version = "0.14", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+
+[build-dependencies]
+slint-build.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+rqrr = "0.10"

@@ -6400,7 +6400,7 @@ dependencies = [
 
 [[package]]
 name = "zipp-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ctrlc",
  "libc",
@@ -6413,7 +6413,7 @@ dependencies = [
 
 [[package]]
 name = "zipp-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "crc32fast",
  "if-addrs",
@@ -6432,7 +6432,7 @@ dependencies = [
 
 [[package]]
 name = "zipp-desktop"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "libc",
  "notify-rust",
@@ -6444,7 +6444,7 @@ dependencies = [
 
 [[package]]
 name = "zipp-ios"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde_json",
  "zipp-core",
@@ -6452,7 +6452,7 @@ dependencies = [
 
 [[package]]
 name = "zipp-ui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "image",
  "libc",
@@ -6465,7 +6465,7 @@ dependencies = [
 
 [[package]]
 name = "zipp-windows"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "embed-resource",
  "raw-window-handle",

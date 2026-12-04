@@ -33,6 +33,18 @@ pub struct Partial {
     pub held: Vec<u64>,
     /// When it was interrupted, or started (Unix seconds).
     pub when: i64,
+    /// Let in by a Receive once code, which is good for one send: that send's number. Only that
+    /// send carries on with it without asking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_code: Option<[u8; 16]>,
+    /// The number of the send it's from, so that send can ask whether it got here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<[u8; 16]>,
+    /// It had all arrived and was being put in place when last noted: some or all of it may be
+    /// in place already, unrecorded (this device stopped just then, or the record of what
+    /// arrived couldn't be written), so whether it got here can't be said.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placing: bool,
     /// Being written right now. Never saved: after a crash, a record of a running transfer is
     /// simply an interrupted one.
     #[serde(skip)]
@@ -170,10 +182,43 @@ impl Store {
     /// Marks the record for this peer and offer as in use, if there is one that isn't already,
     /// and returns a copy. It stays on record (and on disk) meanwhile, so a crash while the
     /// person decides doesn't lose it; [`release`](Store::release) puts it back unchanged.
-    pub fn claim(&mut self, peer: &DeviceId, fingerprint: &str) -> Option<Partial> {
-        let p = self.items.iter_mut().find(|p| !p.active && p.peer == *peer && p.fingerprint == fingerprint)?;
+    /// One kept from a send a Receive once code let in is only for that same send (`number`).
+    /// One that was being put in place isn't there to carry on with: it all arrived. It stands
+    /// for a record of that, so another send of the same files can't take it (and clear it
+    /// away), which would leave this device saying the first never came.
+    pub fn claim(&mut self, peer: &DeviceId, fingerprint: &str, number: &[u8; 16]) -> Option<Partial> {
+        let p = self.items.iter_mut().find(|p| !p.active && !p.placing && p.peer == *peer && p.fingerprint == fingerprint && p.by_code.is_none_or(|n| n == *number))?;
         p.active = true;
         Some(p.clone())
+    }
+
+    /// Whether part of that very send (by its number) is here, waiting to be finished, as far as
+    /// the records go: [`claim`](Store::claim) would find it, with something written in it.
+    pub fn holds(&self, peer: &DeviceId, fingerprint: &str, number: &[u8; 16]) -> bool {
+        self.held(peer, fingerprint, number).is_some()
+    }
+
+    /// That record, for looking at what's on disk: see [`holds`](Store::holds).
+    pub fn held(&self, peer: &DeviceId, fingerprint: &str, number: &[u8; 16]) -> Option<Partial> {
+        self.items.iter().find(|p| !p.active && p.peer == *peer && p.fingerprint == fingerprint && p.number.or(p.by_code) == Some(*number) && (p.held_bytes() > 0 || p.placing)).cloned()
+    }
+
+    /// Notes that a running transfer is being put in place. Returns whether anything changed.
+    pub fn placing(&mut self, p: &Partial) -> bool {
+        match self.items.iter_mut().find(|x| x.same(p)) {
+            Some(x) if !x.placing => {
+                x.placing = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// When this very send (by its number), let in by a Receive once code, last wrote what it
+    /// left half-received here, if it did: so it can carry on after this device restarted and
+    /// the code is gone, even where only your own devices may send.
+    pub fn bound_to(&self, peer: &DeviceId, fingerprint: &str, number: &[u8; 16]) -> Option<i64> {
+        self.items.iter().find(|p| !p.active && !p.placing && p.peer == *peer && p.fingerprint == fingerprint && p.by_code == Some(*number) && p.held_bytes() > 0).map(|p| p.when)
     }
 
     /// Hands back a claimed record, still dated from when it was interrupted: offering it
@@ -190,9 +235,14 @@ impl Store {
     }
 
     /// Takes out records from this peer of the same files as they were before they changed:
-    /// their data is out of date, and in the way of the new copy's names.
-    pub fn take_outdated(&mut self, peer: &DeviceId, shape: &str) -> Vec<Partial> {
-        let (old, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|p| !p.active && p.peer == *peer && !p.shape.is_empty() && p.shape == shape);
+    /// their data is out of date, and in the way of the new copy's names. The very same files
+    /// (another send's, by a code) aren't out of date.
+    /// Nor is what another send a Receive once code let in kept: that's only that send's to
+    /// carry on with or clear away.
+    pub fn take_outdated(&mut self, peer: &DeviceId, shape: &str, fingerprint: &str, number: &[u8; 16]) -> Vec<Partial> {
+        let (old, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items)
+            .into_iter()
+            .partition(|p| !p.active && p.peer == *peer && !p.shape.is_empty() && p.shape == shape && p.fingerprint != fingerprint && p.by_code.is_none_or(|n| n == *number));
         self.items = keep;
         old
     }
@@ -285,7 +335,52 @@ mod tests {
 
     fn partial(peer: u8, fp: &str, when: i64) -> Partial {
         let plan = Plan { dest: "C:\\d".into(), paths: vec![], tops: vec![], total_bytes: 0, file_count: 0 };
-        Partial { peer: DeviceId([peer; 32]), fingerprint: fp.into(), shape: String::new(), plan, held: vec![], when, active: false }
+        Partial { peer: DeviceId([peer; 32]), fingerprint: fp.into(), shape: String::new(), plan, held: vec![], when, by_code: None, number: None, placing: false, active: false }
+    }
+
+    #[test]
+    fn one_being_put_in_place_counts_as_held_with_nothing_noted() {
+        let mut s = Store::default();
+        let p = Partial { number: Some([5; 16]), ..partial(1, "a", 100) };
+        s.put(p.clone());
+        // A fast transfer: no checkpoint yet, so nothing noted as on disk.
+        assert!(s.held(&p.peer, "a", &[5; 16]).is_none());
+        assert!(s.placing(&p));
+        assert!(!s.placing(&p), "noted once");
+        assert!(s.held(&p.peer, "a", &[5; 16]).is_some_and(|h| h.placing));
+        // Not there to carry on with, by that send or another of the same files: it stays to
+        // answer whether it came.
+        assert!(s.claim(&p.peer, "a", &[5; 16]).is_none());
+        assert!(s.claim(&p.peer, "a", &[6; 16]).is_none());
+        assert!(s.bound_to(&p.peer, "a", &[5; 16]).is_none());
+        assert!(s.held(&p.peer, "a", &[5; 16]).is_some());
+        // Kept on disk, and left out of the file when it isn't.
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(serde_json::from_str::<Store>(&text).unwrap().held(&p.peer, "a", &[5; 16]).is_some());
+        assert!(!serde_json::to_string(&p).unwrap().contains("placing"));
+    }
+
+    #[test]
+    fn which_code_send_a_record_is_from_is_kept_and_old_records_still_read() {
+        let p = partial(1, "a", 100);
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(!text.contains("by_code"), "left out when there's none");
+        assert_eq!(serde_json::from_str::<Partial>(&text).unwrap().by_code, None);
+        let q = Partial { by_code: Some([3; 16]), ..partial(1, "a", 100) };
+        assert_eq!(serde_json::from_str::<Partial>(&serde_json::to_string(&q).unwrap()).unwrap().by_code, Some([3; 16]));
+    }
+
+    #[test]
+    fn what_a_code_let_in_is_kept_for_that_send_alone() {
+        let mut s = Store::default();
+        s.put(Partial { by_code: Some([3; 16]), shape: "s".into(), ..partial(1, "a", 100) });
+        let me = DeviceId([1; 32]);
+        // Another send of the same files: not its to carry on with, nor to clear away.
+        assert!(s.claim(&me, "a", &[4; 16]).is_none());
+        assert!(s.take_outdated(&me, "s", "a", &[4; 16]).is_empty());
+        // Nor a changed copy of them from another send.
+        assert!(s.take_outdated(&me, "s", "changed", &[4; 16]).is_empty());
+        assert!(s.claim(&me, "a", &[3; 16]).is_some(), "the same send carries on");
     }
 
     #[test]
@@ -299,8 +394,8 @@ mod tests {
             s.put(partial(2, &k.to_string(), 300));
         }
         assert_eq!(s.items.len(), MAX_KEPT);
-        assert!(s.claim(&DeviceId([1; 32]), "a").is_none(), "the oldest made room");
-        assert!(s.claim(&DeviceId([2; 32]), "3").is_some());
+        assert!(s.claim(&DeviceId([1; 32]), "a", &[0; 16]).is_none(), "the oldest made room");
+        assert!(s.claim(&DeviceId([2; 32]), "3", &[0; 16]).is_some());
         let old = s.expire(300 + KEEP_SECS + 1);
         assert_eq!(old.len(), MAX_KEPT - 1);
         assert_eq!(s.items.len(), 1, "only the one in use is left");
@@ -310,13 +405,13 @@ mod tests {
     fn a_claimed_record_stays_on_record_and_keeps_its_date() {
         let mut s = Store::default();
         s.put(partial(1, "a", 100));
-        let p = s.claim(&DeviceId([1; 32]), "a").unwrap();
+        let p = s.claim(&DeviceId([1; 32]), "a", &[0; 16]).unwrap();
         assert_eq!(s.items.len(), 1, "still there, in case of a crash");
-        assert!(s.claim(&DeviceId([1; 32]), "a").is_none(), "not twice at once");
+        assert!(s.claim(&DeviceId([1; 32]), "a", &[0; 16]).is_none(), "not twice at once");
         assert!(s.expire(100 + KEEP_SECS + 1).is_empty(), "not expired while in use");
         s.release(&p);
         assert_eq!(s.items[0].when, 100, "offering it again doesn't freshen it");
-        assert!(s.claim(&DeviceId([1; 32]), "a").is_some());
+        assert!(s.claim(&DeviceId([1; 32]), "a", &[0; 16]).is_some());
     }
 
     #[test]
@@ -324,7 +419,7 @@ mod tests {
         let mut s = Store::default();
         let running = Partial { active: true, ..partial(1, "a", 100) };
         s.put(running.clone());
-        assert!(s.claim(&DeviceId([1; 32]), "a").is_none(), "in use");
+        assert!(s.claim(&DeviceId([1; 32]), "a", &[0; 16]).is_none(), "in use");
         for k in 0..MAX_KEPT as u8 + 3 {
             s.put(partial(2, &k.to_string(), 200));
         }

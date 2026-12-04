@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/zipp-core", "crates/zipp-ui", "platforms/windows", "platforms/desktop", "platforms/ios", "platforms/cli"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "1.0.0"
@@ -35,6 +36,12 @@ slint = { version = "=1.18.1", default-features = false, features = [
     "unstable-winit-030",
 ] }
 slint-build = "=1.18.1"
+
+# Slint's software renderer with crisp text and icons on 1x and 1.5x screens: glyphs hinted to the
+# pixel grid at their exact size, and line icons moved onto it. Its version has to match slint's
+# above. See vendor/i-slint-renderer-software/ZIPP.md.
+[patch.crates-io]
+i-slint-renderer-software = { path = "vendor/i-slint-renderer-software" }
 
 [profile.release]
 opt-level = 3

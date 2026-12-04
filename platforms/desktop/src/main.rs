@@ -180,12 +180,16 @@ mod app {
         #[cfg(target_os = "linux")]
         slint::set_xdg_app_id("zipp").map_err(|e| e.to_string())?;
         let (identity, _) = os::load_or_create_identity(&data_dir)?;
-        let mut settings: Settings = store::load(&data_dir.join("settings.json"));
+        // A settings file that's there but can't be read starts Zipp with receiving off, and says so.
+        let (mut settings, damaged) = store::load_settings(&data_dir.join("settings.json"));
         settings.clamp();
         let cfg = Config { identity, settings, default_name: os::computer_name(), kind: os::device_kind(), default_download_dir: os::downloads_dir(), data_dir, discovery: true };
         let engine = Engine::start(cfg, |e| post(Action::Engine(Box::new(e)))).map_err(|e| e.to_string())?;
         let ctrl = Controller::new(engine, Box::new(crate::shell::DesktopShell));
         CTRL.with(|c| *c.borrow_mut() = Some(ctrl.clone()));
+        if let Some(text) = damaged {
+            ctrl.warn(&text);
+        }
         listen(sock);
         if args.paths.is_empty() {
             ctrl.open();

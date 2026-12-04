@@ -1,6 +1,6 @@
 import { Theme, Icons, Modal } from "theme.slint";
 import { App, DeviceRow } from "state.slint";
-import { Icon, Button, IconButton, Card, Badge, EmptyState, Panel, Caps, Disc, MenuItem, Divider, FocusRing } from "widgets.slint";
+import { Icon, Button, IconButton, Card, Badge, EmptyState, Panel, Caps, Disc, MenuItem, MenuSeparator, Divider, FocusRing, Confirm, Meter } from "widgets.slint";
 import { ScrollView } from "table.slint";
 
 export global Kinds {
@@ -9,107 +9,311 @@ export global Kinds {
     }
 }
 
-// Who may send here, as a short menu. Changing it saves straight away.
-export component ReceiveChoices inherits VerticalLayout {
+// Who may send here, as a short menu. Changing it saves straight away. It has the keyboard while
+// it's open, as the device menu does: the arrow keys, Home and End move, Return picks, Escape
+// (or Tab) closes it.
+export component ReceiveChoices inherits FocusScope {
+    // Opened from the keyboard: it starts on the current choice.
+    in property <bool> by-key;
+    // Named over its choices; not where the control that opens it already says what it is.
+    in property <bool> titled: true;
     callback picked();
-    padding: 6px;
-    spacing: 2px;
-    Caps { text: "Receive from"; padding-left: 10px; padding-right: 10px; padding-top: 6px; padding-bottom: 4px; }
-    for o[i] in ["Everyone", "My devices", "Nobody"]: MenuItem {
-        text: o;
-        choice: true;
-        chosen: App.set-receive-mode == i;
-        clicked => {
-            App.set-receive-mode = i;
-            App.settings-changed();
-            root.picked();
+    // Closed from the keyboard, nothing picked.
+    callback dismissed();
+    // The choice the arrow keys are on, or -1 (opened by the pointer, nothing picked yet).
+    property <int> cursor: root.by-key ? App.set-receive-mode : -1;
+    function choose(i: int) {
+        App.set-receive-mode = i;
+        App.settings-changed();
+        root.picked();
+    }
+    init => { self.focus(); }
+    key-pressed(e) => {
+        if e.text == Key.DownArrow { root.cursor = root.cursor < 0 ? 0 : Math.mod(root.cursor + 1, 3); return accept; }
+        if e.text == Key.UpArrow { root.cursor = root.cursor < 0 ? 2 : Math.mod(root.cursor + 2, 3); return accept; }
+        if e.text == Key.Home { root.cursor = 0; return accept; }
+        if e.text == Key.End { root.cursor = 2; return accept; }
+        if e.text == Key.Return || e.text == " " {
+            if root.cursor >= 0 { root.choose(root.cursor); }
+            return accept;
+        }
+        if e.text == Key.Escape || e.text == Key.Tab { root.dismissed(); return accept; }
+        // A letter goes to the choice starting with it, as in a Windows menu.
+        if !e.modifiers.control && !e.modifiers.alt {
+            let k = App.menu-letter(["Everyone", "My devices", "Nobody"], root.cursor, e.text);
+            if k >= 1000 { root.choose(k - 1000); return accept; }
+            if k >= 0 { root.cursor = k; return accept; }
+            if k == -1 { return accept; }
+        }
+        reject
+    }
+    VerticalLayout {
+        padding: 6px;
+        spacing: 2px;
+        if root.titled: Caps { text: "Receive from"; padding-left: 10px; padding-right: 10px; padding-top: 6px; padding-bottom: 4px; }
+        // Only a dot for the one chosen, as the tray's menu has: the words say it all.
+        for o[i] in ["Everyone", "My devices", "Nobody"]: MenuItem {
+            text: o;
+            choice: true;
+            chosen: App.set-receive-mode == i;
+            current: root.cursor == i;
+            changed hovered => { if self.hovered { root.cursor = i; } }
+            clicked => { root.choose(i); }
         }
     }
 }
 
-// One of the buttons beside a device: quiet until the pointer is over it.
-component GroupButton inherits Rectangle {
-    in property <string> icon;
+// "Send" at the end of a device's line, opening what to send. Always a button, drawn like "Send
+// here" (with files waiting) so the next step looks the same either way. The line takes the
+// keyboard, not this: one stop per device.
+component MenuButton inherits Rectangle {
     in property <string> text;
-    in property <string> tip;
+    // What a screen reader says: "Send to Living room PC".
+    in property <string> label;
     in property <bool> enabled: true;
+    // For a device not seen just now: quieter words until hovered, so the devices that are there
+    // lead, but the same button, rim and all, as "Try sending" with files waiting.
+    in property <bool> quiet;
+    out property <bool> hovered: ta.has-hover;
     callback clicked;
-    // Whether focus came by Tab, so the ring shows for the keyboard but not after a click.
-    property <bool> keyed;
-    height: 28px;
-    width: self.text == "" ? 28px : lay.preferred-width;
+    height: Theme.row;
+    width: lay.preferred-width;
     border-radius: Theme.radius-control;
-    background: ta.has-hover && enabled ? Theme.hover : transparent;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : root.quiet && !Theme.high-contrast ? transparent : Theme.control;
+    border-width: 1px;
+    border-color: Theme.edge;
+    opacity: enabled ? 1 : 0.5;
     accessible-role: button;
-    accessible-label: text != "" ? text : tip;
-    accessible-enabled: enabled;
-    accessible-action-default => { if enabled { clicked(); } }
-    animate background { duration: Theme.quick; }
+    accessible-label: label;
+    accessible-description: "Choose what to send";
+    accessible-action-default => { if Modal.open { return; } clicked(); }
+    animate background, border-color { duration: Theme.quick; }
     lay := HorizontalLayout {
-        padding-left: root.text == "" ? 0px : 8px;
-        padding-right: root.text == "" ? 0px : 9px;
-        spacing: 6px;
+        padding-left: 10px;
+        padding-right: 7px;
+        spacing: 3px;
         alignment: center;
-        Icon { d: root.icon; size: 16px; color: !root.enabled ? Theme.tertiary.with-alpha(0.6) : ta.has-hover ? Theme.text : Theme.tertiary; y: (parent.height - self.height) / 2; }
-        if root.text != "": Text { text: root.text; color: !root.enabled ? Theme.tertiary : ta.has-hover ? Theme.text : Theme.secondary; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+        Text { text: root.text; color: ta.has-hover || ta.pressed ? Theme.text : root.quiet && !Theme.high-contrast ? Theme.secondary : Theme.control-text; font-size: 13px; font-weight: 500; vertical-alignment: center; }
+        Icon { d: Icons.chevron-down; size: 14px; color: ta.has-hover || ta.pressed ? Theme.text : Theme.control-secondary; y: (parent.height - self.height) / 2; }
     }
     ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { fs.focus(); root.clicked(); }
+        clicked => { root.clicked(); }
     }
-    fs := FocusScope {
-        focus-on-click: false;
-        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
-        enabled: root.enabled && !Modal.open;
-        key-pressed(e) => {
-            // A control behind a dialog keeps the focus it had, but not its keys.
-            if !self.enabled { return reject; }
-            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
-            reject
-        }
-    }
-    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
-    if tip != "" && ta.has-hover: Tooltip { Text { text: root.tip; color: Theme.text; font-size: Theme.small; } }
 }
 
-// A device in the list: a line between hairlines. `wide` (a computer) puts its actions in a pill
-// on the right; on a phone a tap on the line asks what to send.
+// A device in the list: a line over a hairline. On a computer, "Send" at its end, a click
+// anywhere on it, a right-click, or Return, Shift+F10 or the menu key when it has the keyboard,
+// asks what to send. With files waiting, Return sends them (or, while they're on their way,
+// opens the menu that stops them), and the menu is still a right-click, Shift+F10 or the menu
+// key away. On a phone a tap on the line does.
 component DeviceLine inherits Rectangle {
     in property <DeviceRow> d;
     in property <bool> wide;
-    // The actions' names beside their icons, where there's room.
-    in property <bool> labelled: true;
+    // Took the keyboard: where it is, so the list can scroll it into view.
+    callback focused(length, length);
+    // Its number for getting the keyboard back when a dialog opened from its menu closes.
+    in property <int> opener;
+    property <int> back: Modal.focus-back;
+    changed back => {
+        if root.opener != 0 && root.back == root.opener {
+            Modal.focus-back = 0;
+            root.keyed = true;
+            fs.focus();
+        }
+    }
     property <bool> staged: App.staged-count > 0;
-    property <bool> tappable: d.reachable && (staged || Theme.touch);
+    // With files waiting, only "Send here" sends: a click that missed it does nothing.
+    property <bool> tappable: wide ? !staged : d.reachable && (staged || Theme.touch);
+    // Pointed at (its button included), or has the keyboard.
+    property <bool> lit: !Theme.touch && !staged && (ta.has-hover || send-btn-hovered || (fs.has-focus && keyed));
+    property <bool> send-btn-hovered;
+    // Whether focus came by Tab, so the ring shows for the keyboard only.
+    property <bool> keyed;
+    // One width for the buttons down the column, whatever each says: the widest's, measured.
+    w1 := Text { text: "Try sending"; font-size: Theme.touch ? 15px : 13px; font-weight: 500; visible: false; accessible-role: none; }
+    w2 := Text { text: "Send again"; font-size: Theme.touch ? 15px : 13px; font-weight: 500; visible: false; accessible-role: none; }
+    property <length> column: max(w1.preferred-width, w2.preferred-width) + (Theme.touch ? 56px : 44px);
+    // Where the menu opens: under "Send", or where the line was right-clicked.
+    property <length> menu-x;
+    property <length> menu-y;
+    // The menu's item for the arrow keys, or -1 (opened by the pointer, nothing picked yet).
+    // 0 files, 1 a folder, 2 copied files, 3 the device's own (not mine, or make it mine),
+    // 4 cancel what's on its way there, or try again what failed to get there (shown first).
+    property <int> cursor: -1;
+    // The menu was opened from the keyboard: the line gets the focus back after.
+    property <bool> by-key;
+    property <bool> can-send: wide && d.reachable;
+    property <bool> can-cancel: d.sending && d.transfer >= 0;
+    // Sent there with Files… or a folder, and it didn't get there: its line says why.
+    // Or it may have, with no word back: trying again finds out. Found out it isn't there (or
+    // only part, changed since): sending it again is a new send.
+    property <bool> can-retry: wide && !staged && !d.sending && (d.result == 2 || d.result == 5 || d.result == 6) && d.transfer >= 0;
+    // Files are on the clipboard, as the menu opened: "Copied files" is dimmed otherwise, as
+    // Windows dims Paste.
+    property <bool> paste-ok: true;
+    property <[bool]> has: [can-send, can-send, can-send && paste-ok, true, can-cancel || can-retry];
+    // What the first item and the device's own say.
+    property <string> fix-text: can-cancel ? (d.waiting ? "Stop waiting" : "Cancel sending") : d.result == 6 ? "Send again" : d.result == 5 ? "Check whether it arrived" : "Try again";
+    property <string> mine-text: d.trusted ? "Remove from my devices…" : "Add to my devices…";
+    // If what the first item does changes while the menu is open (what was being sent failed,
+    // so Cancel sending became Try again), the cursor leaves it, so Return can't do the new
+    // thing unasked.
+    property <string> first-now: fix-text + d.transfer;
+    changed first-now => { if root.cursor == 4 { root.cursor = -1; } }
     height: wide ? 56px : 70px;
     accessible-role: list-item;
     accessible-label: d.name;
-    accessible-description: d.online ? "Online" : d.detail;
-
-    Rectangle {
-        x: -8px;
-        width: parent.width + 16px;
-        y: 1px;
-        height: parent.height - 2px;
-        border-radius: Theme.radius-small;
-        background: root.tappable && (ta.pressed || (ta.has-hover && !Theme.touch)) ? Theme.hover : transparent;
-        animate background { duration: Theme.quick; }
-    }
-    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
-
-    // With files waiting, the whole line sends them. On a phone a tap on it asks what to send:
-    // photos, the camera, files or a folder.
-    ta := TouchArea {
-        enabled: root.tappable;
-        mouse-cursor: root.tappable ? pointer : default;
-        clicked => {
-            if root.staged { App.send-staged(root.d.id); } else { App.send-any(root.d.id); }
+    accessible-description: d.status != "" ? d.status : d.online ? "Online" : d.detail;
+    // Told to take the keyboard: back in the list after "Remove from my devices…" (or in the
+    // place of one that went), the list rebuilt under it, or the arrow keys came here.
+    property <string> want: App.focus-device;
+    changed want => { root.take-focus(); }
+    init => { root.take-focus(); }
+    function take-focus() {
+        if App.focus-device != "" && App.focus-device == root.d.id && root.wide {
+            App.focus-device = "";
+            root.keyed = App.list-keyed;
+            fs.focus();
         }
     }
+    accessible-action-default => {
+        if Modal.open { return; }
+        if root.staged && root.wide && !root.d.sending {
+            if root.d.reachable { App.send-staged(root.d.id); }
+            return;
+        }
+        root.open-menu(root.width - 248px, root.height - 6px, true);
+    }
+
+    function open-menu(x: length, y: length, by-key: bool) {
+        root.menu-x = max(0px, min(x, root.width - 248px));
+        root.menu-y = y;
+        root.by-key = by-key;
+        root.paste-ok = App.clipboard-has-files();
+        root.cursor = -1;
+        if by-key { root.step(1); }
+        menu.show();
+    }
+    // Items in the order shown: cancel (4) first, then 0 to 3.
+    function item-at(p: int) -> int { return p == 0 ? 4 : p - 1; }
+    function place-of(k: int) -> int { return k == 4 ? 0 : k + 1; }
+    // The next item there is, round the end.
+    function step(by: int) {
+        let from = root.cursor < 0 ? (by > 0 ? -1 : 5) : root.place-of(root.cursor);
+        let a = Math.mod(from + by + 5, 5);
+        let b = Math.mod(a + by + 5, 5);
+        let c = Math.mod(b + by + 5, 5);
+        let d = Math.mod(c + by + 5, 5);
+        let e = Math.mod(d + by + 5, 5);
+        root.cursor = root.has[root.item-at(a)] ? root.item-at(a)
+            : root.has[root.item-at(b)] ? root.item-at(b)
+            : root.has[root.item-at(c)] ? root.item-at(c)
+            : root.has[root.item-at(d)] ? root.item-at(d)
+            : root.item-at(e);
+    }
+    function pick(k: int) {
+        if k < 0 || !root.has[k] { return; }
+        menu.close();
+        if root.by-key && k != 3 {
+            root.keyed = true;
+            fs.focus();
+        }
+        if k == 0 {
+            App.send-files(root.d.id);
+        } else if k == 1 {
+            App.send-folder(root.d.id);
+        } else if k == 2 {
+            App.send-clipboard(root.d.id);
+        } else if k == 4 && root.can-cancel {
+            App.cancel(root.d.transfer);
+        } else if k == 4 {
+            App.retry(root.d.transfer);
+        } else if root.d.trusted {
+            forget.show();
+        } else {
+            // This device's code, to scan with that one: the way to make it one of yours from here.
+            if root.by-key { Modal.return-to = root.opener; }
+            App.code-for = root.d.name;
+            App.open-code(0);
+        }
+    }
+
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+    // Over the rules above and below it too, so a picked-out line reads as one block, and
+    // within the column, as a Windows list's are: the line's contents sit inside it instead.
+    Rectangle {
+        y: -1px;
+        height: parent.height + 1px;
+        border-radius: Theme.radius-small;
+        background: root.tappable && (ta.pressed || root.lit) ? Theme.hover : transparent;
+        animate background { duration: Theme.quick; }
+    }
+
+    ta := TouchArea {
+        enabled: root.wide || root.tappable;
+        clicked => {
+            if !root.tappable { return; }
+            if root.wide {
+                root.open-menu(root.width - 248px, root.height - 6px, false);
+            } else if root.staged {
+                App.send-staged(root.d.id);
+            } else {
+                App.send-any(root.d.id);
+            }
+        }
+        pointer-event(e) => {
+            if root.wide && e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.open-menu(self.mouse-x, self.mouse-y + 2px, false);
+            }
+        }
+    }
+    fs := FocusScope {
+        enabled: root.wide && !Modal.open;
+        focus-on-click: false;
+        // The list's one Tab stop: its current line.
+        focus-on-tab-navigation: App.tab-device == root.d.id;
+        // Back from its menu by the keyboard (or to the window), the ring stays.
+        focus-gained(r) => {
+            root.keyed = r == FocusReason.tab-navigation || ((r == FocusReason.programmatic || r == FocusReason.window-activation) && root.keyed);
+            App.tab-device = root.d.id;
+            App.list-focus = 0;
+            App.list-keyed = root.keyed;
+            root.focused(root.absolute-position.y, root.height);
+        }
+        // Gone to something else in the window: the list hasn't the keyboard any more.
+        focus-lost(r) => {
+            if r != FocusReason.window-activation && App.list-focus == 0 && App.tab-device == root.d.id {
+                App.list-focus = -1;
+            }
+        }
+        key-pressed(e) => {
+            if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                root.open-menu(root.width - 248px, root.height - 6px, true);
+                return accept;
+            }
+            // Through the list, as in any Windows list.
+            if e.text == Key.DownArrow { App.list-keyed = true; App.step-device(root.d.id, 1); return accept; }
+            if e.text == Key.UpArrow { App.list-keyed = true; App.step-device(root.d.id, -1); return accept; }
+            if e.text == Key.Home { App.list-keyed = true; App.step-device(root.d.id, -2); return accept; }
+            if e.text == Key.End { App.list-keyed = true; App.step-device(root.d.id, 2); return accept; }
+            // Return, as in a Windows list; Space only picks a line out, so it can't send.
+            if e.text == Key.Return {
+                // On their way there: its menu, on "Cancel sending", so stopping them takes a
+                // second press and can't happen by pressing Return twice to send.
+                if !root.staged || root.d.sending {
+                    root.open-menu(root.width - 248px, root.height - 6px, true);
+                } else if root.d.reachable {
+                    App.send-staged(root.d.id);
+                }
+                return accept;
+            }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed && !Modal.open; y: -1px; height: parent.height + 1px; border-radius: Theme.radius-small; }
     HorizontalLayout {
-        padding-left: 0px;
-        padding-right: 0px;
+        padding-left: 10px;
+        padding-right: 8px;
         spacing: 12px;
         Disc {
             icon: Kinds.icon(root.d.kind);
@@ -131,12 +335,13 @@ component DeviceLine inherits Rectangle {
                     overflow: elide;
                     vertical-alignment: center;
                 }
-                if root.d.trusted: Badge { text: "Mine"; y: (parent.height - self.height) / 2; }
+                // On a computer your own devices are under their own heading instead.
+                if root.d.trusted && !root.wide: Badge { text: "Mine"; y: (parent.height - self.height) / 2; }
                 Rectangle { horizontal-stretch: 1; }
             }
             HorizontalLayout {
                 spacing: 6px;
-                if root.d.online: Rectangle {
+                if root.d.online && root.d.status == "": Rectangle {
                     width: 6px;
                     height: 6px;
                     y: (parent.height - self.height) / 2;
@@ -144,84 +349,197 @@ component DeviceLine inherits Rectangle {
                     background: Theme.good;
                 }
                 Text {
-                    text: root.d.online ? (root.d.detail != "" ? "Online · " + root.d.detail : "Online") : root.d.detail;
-                    color: Theme.secondary;
+                    text: root.d.status != "" ? root.d.status : root.d.online ? (root.d.detail != "" ? "Online · " + root.d.detail : "Online") : root.d.detail;
+                    // What failed reads as a problem; how a send is going, as news. One that may
+                    // have arrived isn't known to have failed.
+                    color: root.d.result == 2 ? Theme.danger : root.d.sending ? Theme.text : Theme.secondary;
                     font-size: 12px;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
             }
+            // How far it has got, as in Transfers, once it's moving.
+            // In a box of its own, so its width doesn't narrow the line's words.
+            if root.d.sending && root.d.progress >= 0: Rectangle {
+                height: 6px;
+                Meter { x: 0; width: min(220px, parent.width); height: 6px; value: root.d.progress; }
+            }
         }
-        if root.staged && root.d.reachable: Button {
-            text: "Send here";
-            icon: Icons.send;
-            kind: 0;
+        // Sent there already, the same files can go again. While they're on their way, they can
+        // be stopped from here. The line itself has the keyboard (Return sends, or opens the menu
+        // that stops them), so this isn't a second Tab stop. One weight down the column, whatever
+        // each says. A device not seen just now has a quieter one: sending there still works if
+        // it's at its address, but the devices that are there come first.
+        if root.staged && root.d.reachable && !root.d.sending: Button {
+            property <bool> again: root.d.result == 2 || root.d.result == 5;
+            min-width: root.column;
+            text: root.d.result == 0 ? (root.d.online ? "Send here" : "Try sending") : root.d.result == 5 ? "Check" : self.again ? "Try again" : "Send again";
+            label: root.d.result == 5 ? "Check whether it arrived on " + root.d.name : (root.d.result == 0 ? (root.d.online ? "Send to " : "Try sending to ") : self.again ? "Try sending again to " : "Send again to ") + root.d.name;
+            icon: self.again ? Icons.retry : Icons.send;
+            // A button in the column like the others; a device not seen just now has quieter
+            // words, unless something sent there didn't get there and wants doing.
+            muted: !root.d.online && !self.again;
+            tab-stop: !root.wide;
             y: (parent.height - self.height) / 2;
             clicked => { App.send-staged(root.d.id); }
         }
-        if !root.staged && root.wide: Rectangle {
-            height: 28px;
-            width: grp.preferred-width;
+        // Not while it's being saved over there: too late to cancel then.
+        if root.staged && root.d.sending && root.d.transfer >= 0: Button {
+            text: root.d.waiting ? "Stop waiting" : "Cancel";
+            label: (root.d.waiting ? "Stop waiting to hear from " : "Cancel sending to ") + root.d.name;
+            kind: 0;
+            min-width: root.column;
+            tab-stop: !root.wide;
             y: (parent.height - self.height) / 2;
-            grp := HorizontalLayout {
-                spacing: 2px;
-                GroupButton { icon: Icons.file; text: root.labelled ? "Files" : ""; tip: "Send files"; enabled: root.d.reachable; clicked => { App.send-files(root.d.id); } }
-                GroupButton { icon: Icons.folder; text: root.labelled ? "Folder" : ""; tip: "Send a folder"; enabled: root.d.reachable; clicked => { App.send-folder(root.d.id); } }
-                GroupButton { icon: Icons.clipboard; text: root.labelled ? "Clipboard" : ""; tip: "Send copied files"; enabled: root.d.reachable; clicked => { App.send-clipboard(root.d.id); } }
-                GroupButton { icon: Icons.more; tip: "More"; clicked => { menu.show(); } }
-            }
+            clicked => { App.cancel(root.d.transfer); }
+        }
+        if root.can-retry: Button {
+            text: root.d.result == 6 ? "Send again" : root.d.result == 5 ? "Check" : "Try again";
+            label: root.d.result == 5 ? "Check whether it arrived on " + root.d.name : (root.d.result == 6 ? "Send again to " : "Try sending again to ") + root.d.name;
+            icon: root.d.result == 6 ? Icons.send : Icons.retry;
+            min-width: root.column;
+            tab-stop: false;
+            y: (parent.height - self.height) / 2;
+            clicked => { App.retry(root.d.transfer); }
+        }
+        if !root.staged && root.wide: MenuButton {
+            text: "Send";
+            label: "Send to " + root.d.name;
+            enabled: root.d.reachable;
+            quiet: !root.d.online;
+            y: (parent.height - self.height) / 2;
+            changed hovered => { root.send-btn-hovered = self.hovered; }
+            clicked => { root.open-menu(root.width - 248px, root.height - 6px, false); }
         }
         if !root.staged && !root.wide: IconButton {
             icon: Icons.more;
             tip: "More";
             ink: Theme.tertiary;
             y: (parent.height - self.height) / 2;
-            clicked => { menu.show(); }
+            clicked => { root.open-menu(root.width - 248px, root.height - 6px, false); }
         }
     }
     menu := PopupWindow {
-        x: root.width - 248px;
-        y: root.height - 6px;
+        // A request coming in goes over everything, and a menu left open would sit over it, still
+        // taking clicks: it closes.
+        property <int> asks: App.requests.length;
+        changed asks => { if self.asks > 0 { menu.close(); } }
+        x: root.menu-x;
+        y: root.menu-y;
         width: 240px;
         close-policy: close-on-click-outside;
         Panel {
             border-radius: Theme.touch ? 20px : Theme.radius-menu;
-            VerticalLayout {
-                padding: 6px;
-                spacing: 2px;
-                // A device becomes one of yours from the other side: when it sends here, the request
-                // asks whose it is.
-                if !root.d.trusted: HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: 6px;
-                    padding-bottom: 2px;
-                    Text {
-                        text: "To make this one of your devices, send something from it to this one and turn on \"Mark as mine\".";
-                        color: Theme.secondary;
-                        font-size: Theme.small;
-                        wrap: word-wrap;
+            menu: true;
+            // The menu has the keyboard while it's open: the arrow keys, Home and End move, Return
+            // picks, Escape (or Tab) closes it and goes back to the line.
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow { root.step(1); return accept; }
+                    if e.text == Key.UpArrow { root.step(-1); return accept; }
+                    if e.text == Key.Home { root.cursor = -1; root.step(1); return accept; }
+                    if e.text == Key.End { root.cursor = 3; return accept; }
+                    if e.text == Key.Return || e.text == " " { root.pick(root.cursor); return accept; }
+                    if e.text == Key.Escape || e.text == Key.Tab {
+                        menu.close();
+                        fs.focus();
+                        return accept;
                     }
+                    // A letter goes to the next item starting with it, and picks it if it's the only one,
+                    // as in a Windows menu.
+                    if !e.modifiers.control && !e.modifiers.alt {
+                        let k = App.menu-letter([root.has[4] ? root.fix-text : "", root.has[0] ? "Files…" : "", root.has[1] ? "Folder…" : "", root.has[2] ? "Copied files" : "", root.mine-text], root.cursor < 0 ? -1 : root.place-of(root.cursor), e.text);
+                        // Not one that stops what's on its way there: the letter only goes to it.
+                        if k >= 1000 && root.item-at(k - 1000) == 4 && root.can-cancel { root.cursor = 4; return accept; }
+                        if k >= 1000 { root.pick(root.item-at(k - 1000)); return accept; }
+                        if k >= 0 { root.cursor = root.item-at(k); return accept; }
+                        if k == -1 { return accept; }
+                    }
+                    reject
                 }
-                if root.d.trusted: MenuItem {
-                    icon: Icons.trash;
-                    text: "Not my device";
-                    danger: true;
-                    clicked => { App.forget(root.d.id); menu.close(); }
-                }
-                Rectangle {
-                    height: 28px;
-                    Text {
-                        x: 10px;
-                        text: "ID " + root.d.short-id;
-                        color: Theme.tertiary;
-                        font-size: Theme.tiny;
-                        letter-spacing: 0.5px;
-                        vertical-alignment: center;
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 2px;
+                    // What's on its way there can be stopped here too.
+                    if root.can-cancel: MenuItem {
+                        icon: Icons.close;
+                        text: root.fix-text;
+                        current: root.cursor == 4;
+                        changed hovered => { if self.hovered { root.cursor = 4; } }
+                        clicked => { root.pick(4); }
+                    }
+                    if root.can-retry: MenuItem {
+                        icon: root.d.result == 6 ? Icons.send : Icons.retry;
+                        text: root.fix-text;
+                        current: root.cursor == 4;
+                        changed hovered => { if self.hovered { root.cursor = 4; } }
+                        clicked => { root.pick(4); }
+                    }
+                    if root.can-cancel || root.can-retry: MenuSeparator { }
+                    // What to send. Not to a device that isn't on the network: its line says so.
+                    if root.wide: MenuItem {
+                        icon: Icons.file;
+                        text: "Files…";
+                        enabled: root.can-send;
+                        current: root.cursor == 0;
+                        changed hovered => { if self.hovered { root.cursor = 0; } }
+                        clicked => { root.pick(0); }
+                    }
+                    if root.wide: MenuItem {
+                        icon: Icons.folder;
+                        text: "Folder…";
+                        enabled: root.can-send;
+                        current: root.cursor == 1;
+                        changed hovered => { if self.hovered { root.cursor = 1; } }
+                        clicked => { root.pick(1); }
+                    }
+                    if root.wide: MenuItem {
+                        icon: Icons.clipboard;
+                        text: "Copied files";
+                        enabled: root.has[2];
+                        current: root.cursor == 2;
+                        changed hovered => { if self.hovered { root.cursor = 2; } }
+                        clicked => { root.pick(2); }
+                    }
+                    if root.wide: MenuSeparator { }
+                    MenuItem {
+                        icon: root.d.trusted ? Icons.trash : Icons.shield-check;
+                        text: root.mine-text;
+                        danger: root.d.trusted;
+                        current: root.cursor == 3;
+                        changed hovered => { if self.hovered { root.cursor = 3; } }
+                        clicked => { root.pick(3); }
+                    }
+                    // Which device it is, to tell two of the same name apart: set off from the
+                    // items, as it isn't one.
+                    MenuSeparator { }
+                    HorizontalLayout {
+                        height: 24px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text { text: "Device ID"; color: Theme.tertiary; font-size: Theme.tiny; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: root.d.short-id; color: Theme.secondary; font-size: Theme.tiny; letter-spacing: 0.5px; vertical-alignment: center; }
                     }
                 }
             }
         }
+    }
+    // Before it stops being one of yours: it would have to ask again to send here.
+    forget := Confirm {
+        x: max(0px, root.width - 296px);
+        y: root.height - 6px;
+        keyed: root.by-key;
+        closed => {
+            if root.by-key {
+                root.keyed = true;
+                fs.focus();
+            }
+        }
+        title: "Remove " + root.d.name + " from your devices?";
+        text: "It will have to ask before sending here, like any nearby device.";
+        action: "Remove";
+        confirmed => { App.removed-by-key = root.by-key; App.forget(root.d.id); }
     }
 }
 
@@ -238,7 +556,7 @@ component Pair inherits Rectangle {
     accessible-role: button;
     accessible-label: key + " " + value;
     accessible-enabled: link;
-    accessible-action-default => { if link { clicked(); } }
+    accessible-action-default => { if Modal.open { return; } if link { clicked(); } }
     Rectangle { y: 0; height: 1px; background: Theme.divider; }
     HorizontalLayout {
         spacing: 7px;
@@ -256,7 +574,6 @@ component Pair inherits Rectangle {
         if root.link: Icon { d: Icons.chevron-right; size: 15px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
     }
     if root.link: TouchArea {
-        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -275,77 +592,299 @@ component ThisDevice inherits Panel {
         Pair { key: "Name"; value: App.device-name; }
         Pair { key: "ID"; value: App.device-short-id; spaced: true; }
         recv := Pair {
-            key: "Receiving";
+            key: "Receive from";
             icon: Icons.shield-check;
-            value: App.set-receive-mode == 0 ? "From everyone" : App.set-receive-mode == 1 ? "From my devices" : "Nobody";
+            value: App.set-receive-mode == 0 ? "Everyone" : App.set-receive-mode == 1 ? "My devices" : "Nobody";
             link: true;
             clicked => { choices.show(); }
         }
         Pair { key: "My code"; icon: Icons.qr; value: "Show a QR code"; link: true; clicked => { App.open-code(0); } }
     }
     choices := PopupWindow {
+        // A request coming in goes over everything, and a menu left open would sit over it, still
+        // taking clicks: it closes.
+        property <int> asks: App.requests.length;
+        changed asks => { if self.asks > 0 { choices.close(); } }
         x: root.width - 228px;
         y: recv.y - 120px;
         width: 220px;
         close-policy: close-on-click-outside;
         Panel {
             border-radius: Theme.radius-menu;
-            ReceiveChoices { picked => { choices.close(); } }
+            menu: true;
+            ReceiveChoices {
+                picked => { choices.close(); }
+                dismissed => { choices.close(); }
+            }
         }
+    }
+}
+
+// Files shared as a link go on being shared after the code dialog closes: this says so, with
+// the link a click away and a way to stop.
+component SharingBar inherits Card {
+    property <bool> roomy: self.width > 440px;
+    height: 58px;
+    border-radius: Theme.radius;
+    accessible-role: groupbox;
+    accessible-label: App.share-title;
+    accessible-description: App.share-detail;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 12px;
+        Disc { icon: Icons.link; size: 38px; on-panel: true; y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 0px;
+            horizontal-stretch: 1;
+            // Bold over grey, like the card for what's waiting.
+            Text { text: App.share-title; color: Theme.text; font-size: Theme.body; font-weight: 500; overflow: elide; }
+            Text { text: App.share-detail; color: Theme.secondary; font-size: Theme.small; overflow: elide; }
+        }
+        Button { text: root.roomy ? "Show link" : ""; icon: Icons.qr; tip: "Show the link and its QR code"; y: (parent.height - self.height) / 2; clicked => { App.open-code(2); } }
+        Button { text: "Stop sharing"; kind: 3; y: (parent.height - self.height) / 2; clicked => { App.stop-share(); } }
     }
 }
 
 // What's waiting to be sent, above the list.
 component Staged inherits Card {
+    // The most the list may take before it scrolls.
+    in property <length> max-list: 150px;
     property <bool> roomy: self.width > 440px;
-    height: 58px;
+    property <bool> files: !App.staged-link;
+    property <bool> sent: App.staged-sent != "";
+    // The list of what's waiting, opened from its name to check it, take one out or add more.
+    property <bool> open;
+    // Whether focus came by Tab, so the ring shows for the keyboard only.
+    property <bool> keyed;
+    // "Share as a link" was pressed from the keyboard: the question has its ring, and the focus
+    // goes back after.
+    property <bool> replace-keyed;
+    // One taken out from the keyboard: the one now in its place (or the new last) takes the
+    // focus, with its ring, rather than the focus going nowhere. Found by its name, which moves
+    // with its line as the list closes up (its place may not have caught up yet).
+    property <string> refocus;
+    property <int> refocus-turn;
+    height: lay.preferred-height;
     border-radius: Theme.radius;
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 8px;
-        spacing: 12px;
-        Disc { icon: App.staged-link ? Icons.link : Icons.send; size: 38px; on-panel: true; y: (parent.height - self.height) / 2; }
-        VerticalLayout {
-            alignment: center;
-            spacing: 0px;
-            horizontal-stretch: 1;
-            Text { text: App.staged-link ? "Open on another device" : "Ready to send"; color: Theme.secondary; font-size: Theme.small; }
-            Text { text: App.staged-title; color: Theme.text; font-size: Theme.body; font-weight: 500; overflow: elide; }
+    // One link at a time: sharing these ends the one already shared, so it asks first.
+    function share() {
+        if App.sharing {
+            replace.show();
+        } else {
+            App.share-staged();
         }
-        if root.roomy && !App.staged-link: Button { text: "Share as a link"; icon: Icons.link; y: (parent.height - self.height) / 2; clicked => { App.share-staged(); } }
-        if !root.roomy && !App.staged-link: IconButton { icon: Icons.link; tip: "Share as a link"; outlined: true; y: (parent.height - self.height) / 2; clicked => { App.share-staged(); } }
-        Button { text: "Clear"; kind: 3; y: (parent.height - self.height) / 2; clicked => { App.clear-staged(); } }
+    }
+    replace := Confirm {
+        x: max(0px, root.width - 296px);
+        y: 54px;
+        title: "Stop sharing the other link?";
+        text: "Only one link works at a time. The one shared now stops working, and these are shared instead.";
+        action: "Share these";
+        keyed: root.replace-keyed;
+        // Back to "Share as a link", from the keyboard.
+        closed => { if root.replace-keyed { Modal.focus-back = 4; } }
+        confirmed => { App.share-staged(); }
+    }
+    lay := VerticalLayout {
+        spacing: 0px;
+        HorizontalLayout {
+            height: 58px;
+            padding-left: 10px;
+            padding-right: 8px;
+            spacing: 12px;
+            Disc { icon: App.staged-link ? Icons.link : App.staged-done ? Icons.check : Icons.send; size: 38px; on-panel: true; y: (parent.height - self.height) / 2; }
+            what := Rectangle {
+                horizontal-stretch: 1;
+                accessible-role: button;
+                accessible-label: App.staged-title;
+                accessible-description: root.files ? (root.open ? "Hide the list" : "Show the list") : "";
+                accessible-action-default => { if Modal.open { return; } if root.files { root.open = !root.open; } }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 0px;
+                    // What's waiting in bold, with the arrow that opens its list, and how it stands
+                    // in grey under it: ready, or once sent, how it went.
+                    HorizontalLayout {
+                        spacing: 4px;
+                        // What the page is about while files wait: a step above the device names.
+                        Text {
+                            text: App.staged-title;
+                            color: Theme.text;
+                            font-size: Theme.touch ? Theme.body : 14px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        if root.files: Icon {
+                            d: root.open ? Icons.chevron-down : Icons.chevron-right;
+                            size: 14px;
+                            color: wta.has-hover ? Theme.text : Theme.secondary;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.sent ? App.staged-sent : App.staged-link ? "Open on another device" : "Ready to send";
+                            color: Theme.secondary;
+                            font-size: Theme.small;
+                            overflow: elide;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+                wta := TouchArea {
+                    enabled: root.files;
+                    clicked => { root.open = !root.open; }
+                }
+                wfs := FocusScope {
+                    enabled: root.files && !Modal.open;
+                    focus-on-click: false;
+                    focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation || (r == FocusReason.window-activation && root.keyed); }
+                    key-pressed(e) => {
+                        if e.text == Key.Return || e.text == " " { root.open = !root.open; return accept; }
+                        reject
+                    }
+                }
+                FocusRing { show: wfs.has-focus && root.keyed && !Modal.open; x: -4px; y: 6px; width: parent.width + 8px; height: parent.height - 12px; border-radius: Theme.radius-control; }
+            }
+            // A way on, so outlined like the link strip's Show link; with no device to pick, the
+            // only way on, so the main button. Putting them away (Clear, Done) is always plain.
+            // The way on when there's no device; otherwise the devices' own Send here buttons lead,
+            // and this stays plain until hovered.
+            // Narrow, just its icon; but with no device to pick, when it's the only way on, its
+            // words stay.
+            if (root.roomy || App.devices.length == 0) && root.files: Button { text: "Share as a link"; icon: Icons.link; kind: App.devices.length == 0 && !root.sent ? 1 : App.online-count > 0 ? 3 : 0; opener: 4; y: (parent.height - self.height) / 2; clicked => { root.replace-keyed = self.key-focused; root.share(); } }
+            if !root.roomy && App.devices.length > 0 && root.files: IconButton { icon: Icons.link; tip: "Share as a link"; outlined: true; opener: 4; y: (parent.height - self.height) / 2; clicked => { root.replace-keyed = self.key-focused; root.share(); } }
+            // Once they've gone somewhere, putting them away is finishing, not throwing them out.
+            // Done once every send is over; until then it only puts the files away.
+            Button { text: root.sent && !App.staged-going ? "Done" : "Clear"; kind: 3;
+                tip: App.staged-going ? "Take these files off the list. What's being sent goes on." : "";
+                y: (parent.height - self.height) / 2; clicked => { App.clear-staged(); } }
+        }
+        // Each thing waiting, under the name, with its size and a way to take it out; and more to
+        // add. A long list scrolls in a few lines' room.
+        if root.open && root.files: VerticalLayout {
+            padding-left: 60px;
+            padding-right: 8px;
+            padding-bottom: 10px;
+            spacing: 0px;
+            ssv := ScrollView {
+                height: Math.min(staged-list.preferred-height, root.max-list);
+                staged-list := VerticalLayout {
+                    spacing: 0px;
+                    padding-right: App.staged-items.length * 30px > root.max-list ? 12px : 0px;
+                    for f[i] in App.staged-items: HorizontalLayout {
+                        height: 30px;
+                        spacing: 8px;
+                        // Its button taking the keyboard (Tab): the whole line comes into view in
+                        // the list's few lines, so what it takes out can be seen.
+                        property <int> keyed: Modal.keyed;
+                        changed keyed => {
+                            let at = self.absolute-position.y;
+                            if Modal.keyed-y >= at && Modal.keyed-y < at + self.height {
+                                let top = ssv.absolute-position.y;
+                                if at < top {
+                                    ssv.content-y = Math.min(0px, ssv.content-y + (top - at));
+                                } else if at + self.height > top + ssv.visible-height {
+                                    ssv.content-y = Math.max(ssv.visible-height - ssv.content-height, ssv.content-y - (at + self.height - top - ssv.visible-height));
+                                }
+                            }
+                        }
+                        property <int> refocus: root.refocus-turn;
+                        changed refocus => {
+                            if f.name == root.refocus {
+                                take.focus-ring();
+                                Modal.keyed-at(self.absolute-position.y, self.height);
+                            }
+                        }
+                        Icon { d: f.folder ? Icons.folder : Icons.file; size: 15px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+                        Text { text: f.name; color: Theme.text; font-size: 12.5px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: f.detail; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+                        take := IconButton {
+                            icon: Icons.close;
+                            tip: "Take " + f.name + " out";
+                            size: 24px;
+                            icon-size: 13px;
+                            ink: Theme.tertiary;
+                            y: (parent.height - self.height) / 2;
+                            clicked => {
+                                let by-key = self.key-focused;
+                                let at = i;
+                                App.unstage(at);
+                                if by-key && App.staged-items.length > 0 {
+                                    root.refocus = App.staged-items[Math.min(at, App.staged-items.length - 1)].name;
+                                    root.refocus-turn += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 4px;
+                spacing: 4px;
+                Button { text: "Add files…"; icon: Icons.plus; kind: 3; height: 28px; font-size: 12.5px; tip: "Add files (Ctrl+O)"; clicked => { App.add-staged(); } }
+                Button { text: "Add folder…"; icon: Icons.folder; kind: 3; height: 28px; font-size: 12.5px; clicked => { App.add-staged-folder(); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
     }
 }
 
-// Under the devices: drop files anywhere on the window, or pick them.
-component DropZone inherits VerticalLayout {
-    padding-top: 16px;
-    Rectangle {
-        height: lay.preferred-height;
-        border-radius: Theme.radius;
-        background: Theme.well;
-        border-width: 1px;
-        border-color: Theme.divider;
-        lay := HorizontalLayout {
-            padding: 14px;
-            padding-left: 16px;
-            spacing: 14px;
-            VerticalLayout { alignment: center; Disc { icon: Icons.tray-down; size: 36px; } }
-            VerticalLayout {
-                alignment: center;
-                spacing: 1px;
-                horizontal-stretch: 1;
-                Text { text: "Drop files to send"; color: Theme.text; font-size: 13px; font-weight: 500; overflow: elide; }
-            }
-            VerticalLayout { alignment: center; Button { text: "Choose files"; kind: 1; clicked => { App.choose-files(); } } }
+// Under the devices, in the room they leave: drop files anywhere on the window, or pick them,
+// then a device.
+component DropArea inherits Rectangle {
+    // Short of room (a long list, a short window): one line.
+    in property <bool> compact;
+    in property <string> text: "Drop files here to send";
+    // What one line says in a narrow window.
+    in property <string> short: "Drop files here";
+    // Under the words, when there's room for it.
+    in property <string> sub: "Or choose them, then pick a device.";
+    // Its Choose files… is the page's main button (not where Add device is).
+    in property <bool> leads: true;
+    min-height: compact ? 58px : 184px;
+    max-height: compact ? 58px : 100000px;
+    border-radius: Theme.radius;
+    background: App.drop-hover ? Theme.hover : Theme.well;
+    border-width: 1px;
+    border-color: App.drop-hover ? Theme.control-line : Theme.drop-edge;
+    animate background, border-color { duration: Theme.quick; }
+    if root.compact: HorizontalLayout {
+        padding: 12px;
+        padding-left: 14px;
+        spacing: 12px;
+        Disc { icon: Icons.tray-down; size: 34px; y: (parent.height - self.height) / 2; }
+        Text { text: root.width < 470px ? root.short : root.text; color: Theme.text; font-size: 13px; font-weight: 500; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        // Narrow, the pair says just what each picks; the line gives way first.
+        Button { text: root.width < 470px ? "Files…" : "Choose files…"; icon: Icons.file; label: "Choose files"; kind: root.leads ? 1 : 0; y: (parent.height - self.height) / 2; clicked => { App.choose-files(); } }
+        Button { text: root.width < 470px ? "Folder…" : "Choose folder…"; icon: Icons.folder; label: "Choose a folder"; y: (parent.height - self.height) / 2; clicked => { App.choose-folder(); } }
+    }
+    if !root.compact: VerticalLayout {
+        alignment: center;
+        padding: 20px;
+        spacing: 0px;
+        HorizontalLayout { alignment: center; Disc { icon: Icons.tray-down; size: 40px; } }
+        Rectangle { height: 14px; }
+        Text { text: root.text; color: Theme.text; font-size: 14px; font-weight: 600; horizontal-alignment: center; }
+        Rectangle { height: 4px; }
+        Text { text: root.sub; color: Theme.secondary; font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap; }
+        Rectangle { height: 16px; }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Button { text: "Choose files…"; icon: Icons.file; kind: root.leads ? 1 : 0; clicked => { App.choose-files(); } }
+            Button { text: "Choose folder…"; icon: Icons.folder; clicked => { App.choose-folder(); } }
         }
     }
 }
 // This device, at the foot of a computer's sidebar: its name and ID, and who may send to it.
 export component ThisDeviceCard inherits Rectangle {
     height: lay.preferred-height;
-    border-radius: Theme.radius-small + 2px;
+    border-radius: Theme.radius;
     background: Theme.surface;
     border-width: 1px;
     border-color: Theme.divider;
@@ -358,68 +897,197 @@ export component ThisDeviceCard inherits Rectangle {
             padding-top: 7px;
             padding-bottom: 7px;
             spacing: 10px;
-            Icon { d: Icons.desktop; size: 16px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+            Icon { d: Kinds.icon(App.device-kind); size: 16px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
             VerticalLayout {
                 spacing: 0px;
                 horizontal-stretch: 1;
                 Text { text: App.device-name; color: Theme.text; font-size: 13px; font-weight: 500; overflow: elide; }
-                Text { text: App.device-short-id; color: Theme.secondary; font-size: 11.5px; letter-spacing: 0.4px; }
+                Text { text: App.device-short-id; color: Theme.secondary; font-size: 12px; letter-spacing: 0.4px; }
             }
         }
+        // Who may send here, in a word or two; a second line when there's more to say (hidden, or
+        // why it can't receive), so nothing is cut off in a narrow sidebar.
         recv := Rectangle {
-            height: 30px;
+            height: max(30px, rl.preferred-height);
             // Whether focus came by Tab, so the ring shows for the keyboard only.
             property <bool> keyed;
+            // Its menu was opened from the keyboard: the focus comes back here after.
+            property <bool> by-key;
             border-radius: Theme.radius-control;
             background: rta.has-hover ? Theme.hover : transparent;
             accessible-role: button;
             accessible-label: App.status-line;
-            accessible-description: "Who may send to this device";
-            accessible-action-default => { choices.show(); }
+            accessible-description: "Who can send to this device";
+            // The plain line, too long for a narrow sidebar: the choice's own word (as the menu
+            // names it), rather than "From" on a line of its own. From the card's width, not the
+            // text's, which depends on what it says.
+            property <string> plain: App.set-receive-mode == 0 ? "From everyone" : App.set-receive-mode == 1 ? "From my devices" : "Receiving is off";
+            property <bool> squeeze: App.status-line == self.plain && plain-probe.preferred-width > self.width - 66px;
+            plain-probe := Text { visible: false; text: recv.plain; font-size: 12px; }
+            accessible-action-default => { if Modal.open { return; } recv.by-key = true; choices.show(); }
             animate background { duration: Theme.quick; }
             rl := HorizontalLayout {
                 padding-left: 8px;
                 padding-right: 8px;
+                padding-top: 7px;
+                padding-bottom: 7px;
                 spacing: 10px;
-                // The same 16px column as the device icon above, the dot in its middle.
+                // The same 16px column as the device icon above, level with the first line.
                 Rectangle {
                     width: 16px;
-                    Rectangle {
-                        width: 6px;
-                        height: 6px;
-                        border-radius: 3px;
-                        background: App.set-receive-mode == 2 ? Theme.tertiary : Theme.good;
-                    }
+                    Icon { y: 0px; d: App.set-receive-mode == 0 ? Icons.tray-down : App.set-receive-mode == 1 ? Icons.shield-check : Icons.blocked; size: 16px; color: App.set-receive-mode == 2 ? Theme.tertiary : Theme.secondary; }
                 }
-                Text { text: App.status-line; color: Theme.secondary; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                Icon { d: Icons.chevron-down; size: 14px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
+                Text {
+                    text: !recv.squeeze ? App.status-line : App.set-receive-mode == 0 ? "Everyone" : App.set-receive-mode == 1 ? "My devices" : "Nobody";
+                    color: Theme.secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 34px;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 14px;
+                    Icon { y: 1px; d: Icons.chevron-down; size: 14px; color: Theme.tertiary; }
+                }
             }
             rta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { choices.show(); }
+                clicked => { recv.by-key = false; choices.show(); }
             }
             rfs := FocusScope {
                 focus-on-click: false;
                 enabled: !Modal.open;
-                focus-gained(r) => { recv.keyed = r == FocusReason.tab-navigation; }
+                // Back from its menu by the keyboard, the ring stays.
+                focus-gained(r) => { recv.keyed = r == FocusReason.tab-navigation || ((r == FocusReason.programmatic || r == FocusReason.window-activation) && recv.keyed); }
                 key-pressed(e) => {
                     // A control behind a dialog keeps the focus it had, but not its keys.
                     if !self.enabled { return reject; }
-                    if e.text == Key.Return || e.text == " " { choices.show(); return accept; }
+                    if e.text == Key.Return || e.text == " " || e.text == Key.DownArrow {
+                        recv.by-key = true;
+                        choices.show();
+                        return accept;
+                    }
                     reject
                 }
             }
-            FocusRing { show: rfs.has-focus && recv.keyed; border-radius: recv.border-radius + 3px; x: -3px; y: -3px; width: recv.width + 6px; height: recv.height + 6px; }
+            FocusRing { show: rfs.has-focus && recv.keyed && !Modal.open; border-radius: recv.border-radius + 3px; x: -3px; y: -3px; width: recv.width + 6px; height: recv.height + 6px; }
         }
     }
+    // Just clear of the card, over it.
     choices := PopupWindow {
+        // A request coming in goes over everything, and a menu left open would sit over it, still
+        // taking clicks: it closes.
+        property <int> asks: App.requests.length;
+        changed asks => { if self.asks > 0 { choices.close(); } }
         x: 0;
-        y: -132px;
+        y: -140px;
         width: root.width;
         close-policy: close-on-click-outside;
         Panel {
             border-radius: Theme.radius-menu;
-            ReceiveChoices { picked => { choices.close(); } }
+            menu: true;
+            ReceiveChoices {
+                by-key: recv.by-key;
+                picked => {
+                    choices.close();
+                    if recv.by-key { rfs.focus(); }
+                }
+                dismissed => {
+                    choices.close();
+                    rfs.focus();
+                }
+            }
+        }
+    }
+}
+
+// Who can send here, in a narrow window's folded sidebar: its icon, the words in a tip, and the
+// same menu as the card's.
+export component ReceiveButton inherits Rectangle {
+    // Whether focus came by Tab, so the ring shows for the keyboard only.
+    property <bool> keyed;
+    // Its menu was opened from the keyboard: the focus comes back here after.
+    property <bool> by-key;
+    height: 36px;
+    border-radius: Theme.radius-control;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: App.status-line;
+    accessible-description: "Who can send to this device";
+    accessible-action-default => { if Modal.open { return; } root.by-key = true; choices.show(); }
+    animate background { duration: Theme.quick; }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        d: App.set-receive-mode == 0 ? Icons.tray-down : App.set-receive-mode == 1 ? Icons.shield-check : Icons.blocked;
+        size: 16px;
+        color: App.set-receive-mode == 2 ? Theme.tertiary : Theme.secondary;
+    }
+    ta := TouchArea {
+        clicked => { root.by-key = false; choices.show(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: !Modal.open;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation || ((r == FocusReason.programmatic || r == FocusReason.window-activation) && root.keyed); }
+        key-pressed(e) => {
+            if !self.enabled { return reject; }
+            // Escape puts its tip away, as Windows' do.
+            if e.text == Key.Escape && Modal.tip != "" && Modal.tip == root.tip { Modal.tip = ""; return accept; }
+            if e.text == Key.Return || e.text == " " || e.text == Key.DownArrow {
+                root.by-key = true;
+                choices.show();
+                return accept;
+            }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed && !Modal.open; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    if ta.has-hover && !root.tipped: Tooltip { Text { text: App.status-line; color: Theme.text; font-size: Theme.small; } }
+    // With the keyboard: the same words over it, as hovering shows.
+    property <bool> tipped: fs.has-focus && root.keyed && !Modal.open;
+    property <string> tip: App.status-line;
+    changed tipped => { root.show-tip(); }
+    // New words for the one on show (or put away by the timer): they're just changed. One put
+    // away with Escape stays away.
+    changed tip => { if root.tipped && Modal.tip != "" { Modal.tip = root.tip; } }
+    // Over it: it's at the foot of the window.
+    function show-tip() {
+        if root.tipped {
+            Modal.tip = root.tip;
+            Modal.tip-x = root.absolute-position.x;
+            Modal.tip-y = root.absolute-position.y - 4px;
+            Modal.tip-above = true;
+            Modal.tip-beside = false;
+            Modal.tip-turn += 1;
+        } else if Modal.tip == root.tip {
+            Modal.tip = "";
+        }
+    }
+    // Beside the sidebar, its foot level with the button's.
+    choices := PopupWindow {
+        // A request coming in goes over everything, and a menu left open would sit over it, still
+        // taking clicks: it closes.
+        property <int> asks: App.requests.length;
+        changed asks => { if self.asks > 0 { choices.close(); } }
+        x: root.width + 8px;
+        y: root.height - 134px;
+        width: 220px;
+        close-policy: close-on-click-outside;
+        Panel {
+            border-radius: Theme.radius-menu;
+            menu: true;
+            ReceiveChoices {
+                by-key: root.by-key;
+                picked => {
+                    choices.close();
+                    if root.by-key { fs.focus(); }
+                }
+                dismissed => {
+                    choices.close();
+                    fs.focus();
+                }
+            }
         }
     }
 }
@@ -428,8 +1096,8 @@ export component SendPage inherits Rectangle {
     // A computer's window: actions beside each device, and a place to drop files under them. A
     // phone (or a narrow window): bigger lines, and this device in a panel under them.
     property <bool> wide: !Theme.touch;
-    // Room for the actions' names beside each device.
-    property <bool> roomy: self.width >= 600px;
+    // Room for every button's name in the header.
+    property <bool> roomy: self.width >= 420px;
     property <string> online: App.online-count == 0 ? "No devices online yet" : App.online-count + " of " + App.devices.length + " online";
 
     if root.wide: VerticalLayout {
@@ -445,40 +1113,116 @@ export component SendPage inherits Rectangle {
                 horizontal-stretch: 1;
                 Text { text: "Send"; color: Theme.text; font-size: Theme.title; font-weight: 600; letter-spacing: Theme.title-spacing; }
                 Text {
-                    text: App.staged-count > 0 ? "Pick a device to send to." : root.online;
+                    // Narrow, the short of it, rather than cut off: the card under it says the rest.
+                    text: App.staged-sent != "" ? (root.width < 560px ? "Pick another device too." : "Pick another device to send them to as well.")
+                        : App.staged-count > 0 && App.devices.length == 0 ? (root.width < 560px ? "No devices online yet." : "No devices yet. Share them as a link instead.")
+                        : App.staged-count > 0 ? "Pick a device to send to." : root.online;
                     color: Theme.secondary;
                     font-size: 12.5px;
                     overflow: elide;
                 }
             }
             IconButton { icon: Icons.refresh; tip: "Look again (F5)"; outlined: true; ink: Theme.secondary; y: (parent.height - self.height) / 2; clicked => { App.refresh(); } }
-            Button { text: root.roomy ? "Show code" : ""; tip: "Show this device's code"; icon: Icons.qr; y: (parent.height - self.height) / 2; clicked => { App.open-code(0); } }
-            Button { text: "Add device"; icon: Icons.plus; tip: "Add a device by its address"; y: (parent.height - self.height) / 2; clicked => { App.address-open = true; } }
+            Button { text: root.roomy ? "Show code" : ""; tip: "Show this device's code, to scan or type on another"; icon: Icons.qr; opener: 1; y: (parent.height - self.height) / 2; clicked => { App.open-code(0); } }
+            // With none found, it's under the advice on the page instead.
+            if App.devices.length > 0: Button { text: "Add device"; icon: Icons.plus; tip: "Add a device by its address"; opener: 2; y: (parent.height - self.height) / 2; clicked => { App.address-open = true; } }
         }
         Rectangle { height: 20px; }
+        if App.sharing && !App.code-open: VerticalLayout {
+            padding-right: 8px;
+            padding-bottom: 16px;
+            SharingBar { }
+        }
         if App.staged-count > 0: VerticalLayout {
             padding-right: 8px;
-            padding-bottom: 12px;
-            Staged { }
+            padding-bottom: 18px;
+            // Its list scrolls past a few lines, and fewer in a short window, so devices still show.
+            Staged { max-list: max(60px, min(150px, root.height - 330px)); }
         }
-        if App.devices.length > 0: ScrollView {
-            VerticalLayout {
-                alignment: start;
+        if App.devices.length > 0: body := VerticalLayout {
+            vertical-stretch: 1;
+            // The list as long as it needs (it scrolls past that), and the drop area in the room
+            // under it: big where there's plenty, one line where there isn't.
+            // From the page's own height, not this layout's, which depends on them. 88px is what
+            // the header takes, 40px the room around the drop area.
+            property <length> room: root.height - 88px - (App.sharing && !App.code-open ? 74px : 0px);
+            property <bool> dropping: App.staged-count == 0;
+            property <bool> compact: list.preferred-height + 40px + 184px > room;
+            property <length> list-height: max(50px, min(list.preferred-height, room - 40px - (compact ? 58px : 184px)));
+            sv := ScrollView {
+                min-height: body.dropping ? body.list-height : 50px;
+                max-height: body.dropping ? body.list-height : 100000px;
+                bleed: 8px;
+                list := VerticalLayout {
+                    alignment: start;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-bottom: body.dropping ? 0px : 24px;
+                    spacing: 0px;
+                    // Your own devices under one heading, the rest under another (they come in
+                    // that order).
+                    for d[i] in App.devices: VerticalLayout {
+                        if i == 0 || d.trusted != App.devices[i - 1].trusted: Caps {
+                            text: d.trusted ? "My devices" : "Nearby";
+                            padding-top: i == 0 ? 0px : 20px;
+                            padding-bottom: 6px;
+                        }
+                        DeviceLine {
+                            d: d;
+                            wide: true;
+                            opener: 100 + i;
+                            focused(y, ht) => {
+                                // Into view, from the keyboard.
+                                let top = sv.absolute-position.y;
+                                if y < top {
+                                    sv.content-y = Math.min(0px, sv.content-y + (top - y));
+                                } else if y + ht > top + sv.visible-height {
+                                    sv.content-y = Math.max(sv.visible-height - sv.content-height, sv.content-y - (y + ht - top - sv.visible-height));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if body.dropping: VerticalLayout {
+                vertical-stretch: 1;
+                padding-top: 16px;
                 padding-right: 8px;
                 padding-bottom: 24px;
-                spacing: 0px;
-                Divider { }
-                for d in App.devices: DeviceLine { d: d; wide: true; labelled: root.roomy; }
-                if App.staged-count == 0: DropZone { }
+                DropArea { compact: body.compact; vertical-stretch: 1; }
             }
         }
-        if App.devices.length == 0: VerticalLayout {
+        // Nothing found yet: what to do about it, and under it the place to drop files that's
+        // under a list of devices, here to share them as a link with someone without Zipp in the
+        // meantime (files dropped or chosen offer "Share as a link"). Big where there's room,
+        // one line where there isn't, as there.
+        if App.devices.length == 0: blank := VerticalLayout {
             vertical-stretch: 1;
-            padding-bottom: 60px;
-            EmptyState {
+            padding-right: 8px;
+            padding-bottom: 24px;
+            spacing: 16px;
+            // From the page's own height, as with a list (88px is what the header takes).
+            property <length> room: root.height - 88px - (App.sharing && !App.code-open ? 74px : 0px);
+            property <bool> compact: advice.preferred-height + 40px + 184px > room;
+            advice := EmptyState {
+                vertical-stretch: 1;
                 icon: Icons.wifi;
                 title: "Looking for devices";
                 text: "Open Zipp on the other device, on the same network.\nIf it doesn't appear, add it by its address.";
+                // The way on, beside the advice that names it: the main one, until files wait
+                // to be shared as a link.
+                HorizontalLayout {
+                    alignment: center;
+                    Button { text: "Add device"; icon: Icons.plus; kind: App.staged-count == 0 ? 1 : 0; tip: "Add a device by its address"; opener: 2; clicked => { App.address-open = true; } }
+                }
+            }
+            if App.staged-count == 0: DropArea {
+                vertical-stretch: 0;
+                compact: blank.compact;
+                text: "Share files as a link";
+                short: "Share as a link";
+                sub: "Drop them here, for a device without Zipp: the link opens in any browser.";
+                leads: false;
             }
         }
     }
@@ -516,6 +1260,11 @@ export component SendPage inherits Rectangle {
             }
         }
         Rectangle { height: 20px; }
+        if App.sharing && !App.code-open: VerticalLayout {
+            padding-right: 6px;
+            padding-bottom: 10px;
+            SharingBar { }
+        }
         if App.staged-count > 0: VerticalLayout {
             padding-right: 6px;
             padding-bottom: 14px;
@@ -547,21 +1296,18 @@ export component SendPage inherits Rectangle {
                     height: 60px;
                     accessible-role: button;
                     accessible-label: "Add by address";
-                    accessible-action-default => { App.address-open = true; }
+                    accessible-action-default => { if Modal.open { return; } App.address-open = true; }
                     Rectangle {
-                        x: -8px;
-                        width: parent.width + 16px;
                         border-radius: Theme.radius-small;
                         background: ata.pressed || (ata.has-hover && !Theme.touch) ? Theme.hover : transparent;
                     }
                     HorizontalLayout {
-                        padding-left: 2px;
+                        padding-left: 12px;
                         spacing: 14px;
                         Disc { icon: Icons.plus; size: 40px; outlined: true; ink: Theme.text; y: (parent.height - self.height) / 2; }
                         Text { text: "Add by address"; color: Theme.text; font-size: 14px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
                     }
                     ata := TouchArea {
-                        mouse-cursor: pointer;
                         clicked => { App.address-open = true; }
                     }
                 }

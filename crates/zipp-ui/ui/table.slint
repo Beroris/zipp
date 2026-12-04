@@ -16,7 +16,8 @@ component ScrollBar inherits Rectangle {
     property <length> track: (horizontal ? self.width : self.height) - 12px;
     property <length> thumb-len: max(32px, track * page-size / max(1px, maximum + page-size));
     property <length> thumb-pos: 6px + (track - thumb-len) * clamp(-value / max(1px, maximum), 0, 1);
-    property <length> thick: active ? 6px : 4px;
+    // A little wider on a touch screen, where it's a guide more than a handle.
+    property <length> thick: active ? 6px : Theme.touch ? 5px : 4px;
     animate thick { duration: Theme.quick; easing: ease-out; }
 
     visible: maximum > 0.5px;
@@ -27,7 +28,8 @@ component ScrollBar inherits Rectangle {
         width: root.horizontal ? root.thumb-len : root.thick;
         height: root.horizontal ? root.thick : root.thumb-len;
         border-radius: root.thick / 2;
-        background: Theme.text.with-alpha(ta.pressed ? 0.4 : root.active ? 0.3 : 0.16);
+        // Plain to see at rest, so a list that goes on says so; solid under a contrast theme.
+        background: Theme.high-contrast ? Theme.text : Theme.text.with-alpha(ta.pressed ? 0.6 : root.active ? 0.48 : 0.36);
         animate background { duration: Theme.quick; }
     }
 
@@ -77,6 +79,10 @@ export component ScrollView inherits Rectangle {
     in-out property <length> content-x <=> flick.content-x;
     in-out property <length> content-y <=> flick.content-y;
     callback scrolled <=> flick.flicked;
+    // How far the scrolling area reaches past the left edge, so a row's hover and focus ring
+    // can stand out a little either side of it without being cut off. The content pads itself
+    // by as much to stay where it was.
+    in property <length> bleed;
     min-width: 50px;
     min-height: 50px;
     horizontal-stretch: 1;
@@ -87,9 +93,9 @@ export component ScrollView inherits Rectangle {
     // Vertical scrolling only: the content is laid out at the visible width, so long text wraps
     // instead of pushing the page sideways.
     flick := Flickable {
-        x: 0;
+        x: -root.bleed;
         y: 0;
-        width: parent.width;
+        width: parent.width + root.bleed;
         height: parent.height;
         content-width: self.width;
         @children

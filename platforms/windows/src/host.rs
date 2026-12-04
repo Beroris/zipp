@@ -41,6 +41,12 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 
 const MENU_OPEN: usize = 1;
 const MENU_QUIT: usize = 2;
+const MENU_STOP_SHARING: usize = 3;
+const MENU_CLOSE_CARDS: usize = 4;
+const MENU_SHOW_ARRIVED: usize = 5;
+const MENU_REQUEST: usize = 6;
+const MENU_CLOSE_REQUEST: usize = 7;
+const MENU_SHOW_SHARE: usize = 8;
 const MENU_EVERYONE: usize = 10;
 const MENU_MINE: usize = 11;
 const MENU_OFF: usize = 12;
@@ -93,7 +99,7 @@ pub fn post(a: Action) {
     }
 }
 
-fn with_ctrl(f: impl FnOnce(&Rc<Controller>)) {
+pub(crate) fn with_ctrl(f: impl FnOnce(&Rc<Controller>)) {
     let c = CTRL.with(|c| c.borrow().clone());
     if let Some(c) = c {
         f(&c);
@@ -164,7 +170,18 @@ pub fn remove_tray() {
 
 /// A notification from the tray icon. Windows shows it as a toast.
 pub fn notify(title: &str, body: &str, kind: NoticeKind) {
-    *LAST_NOTICE.lock().unwrap() = Some(kind);
+    {
+        // A click says only that a notification from this icon was clicked, not which. With
+        // another still up, a click could be on either, so it just opens Zipp (where both show).
+        // Two about what arrived lead to the same place either way: Transfers.
+        let mut last = LAST_NOTICE.lock().unwrap();
+        *last = Some(match (last.take(), kind) {
+            (None, k) => k,
+            (Some(NoticeKind::Transfers), NoticeKind::Transfers) => NoticeKind::Transfers,
+            (Some(NoticeKind::Share), NoticeKind::Share) => NoticeKind::Share,
+            _ => NoticeKind::Info,
+        });
+    }
     let mut d = tray_data();
     d.uFlags = NIF_INFO;
     util::fill(&mut d.szInfoTitle, title);
@@ -179,9 +196,17 @@ pub fn notify(title: &str, body: &str, kind: NoticeKind) {
 fn tray_menu(x: i32, y: i32) {
     let mut mode = ReceiveMode::Everyone;
     let mut active = 0;
+    let mut shared = None;
+    let mut arrived = false;
+    let mut request_card = false;
+    let mut asking = None;
     with_ctrl(|c| {
         mode = c.engine().settings().receive_mode;
         active = c.active();
+        shared = c.shared_title();
+        arrived = c.has_arrival_cards();
+        request_card = c.has_request_card();
+        asking = c.waiting_request();
     });
     crate::shell::set_menu_theme(crate::shell::dark());
     unsafe {
@@ -191,16 +216,44 @@ fn tray_menu(x: i32, y: i32) {
             let t = wide(text);
             let _ = AppendMenuW(m, flags, id, PCWSTR(t.as_ptr()));
         };
-        let radio = |id: usize, text: &str, on: bool| item(sub, if on { MF_CHECKED } else { MF_UNCHECKED }, id, text);
-        radio(MENU_EVERYONE, "Everyone nearby (you approve)", mode == ReceiveMode::Everyone);
-        radio(MENU_MINE, "My devices only", mode == ReceiveMode::MineOnly);
-        radio(MENU_OFF, "Nobody", mode == ReceiveMode::Off);
+        item(sub, MF_STRING, MENU_EVERYONE, "Everyone");
+        item(sub, MF_STRING, MENU_MINE, "My devices");
+        item(sub, MF_STRING, MENU_OFF, "Nobody");
+        // One of three: marked with a bullet, as Windows marks a choice, not a tick.
+        let on = match mode {
+            ReceiveMode::Everyone => MENU_EVERYONE,
+            ReceiveMode::MineOnly => MENU_MINE,
+            ReceiveMode::Off => MENU_OFF,
+        };
+        let _ = CheckMenuRadioItem(sub, MENU_EVERYONE as u32, MENU_OFF as u32, on as u32, MF_BYCOMMAND.0);
         item(menu, MF_STRING, MENU_OPEN, "Open Zipp");
         let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
         let t = wide("Receive from");
         let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(t.as_ptr()));
         if active > 0 {
             item(menu, MF_GRAYED, 0, &if active == 1 { "1 transfer in progress".to_owned() } else { format!("{active} transfers in progress") });
+        }
+        // A link keeps working with the window closed: this is where it can be stopped. The cards
+        // in the corner never take the keyboard: from here (Win+B reaches it), what arrived opens
+        // in the window, where the keyboard can act on it, and the cards close.
+        // A request waiting for an answer: reviewed in the window, where the code is checked.
+        if shared.is_some() || arrived || request_card || asking.is_some() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+        if let Some((_, from)) = &asking {
+            item(menu, MF_STRING, MENU_REQUEST, &format!("Review the request from {from}…"));
+        }
+        // Each kind closes on its own: closing what arrived leaves a request still asking.
+        if arrived {
+            item(menu, MF_STRING, MENU_SHOW_ARRIVED, "Show what arrived");
+            item(menu, MF_STRING, MENU_CLOSE_CARDS, "Close arrival cards");
+        }
+        if request_card {
+            item(menu, MF_STRING, MENU_CLOSE_REQUEST, "Close the request card");
+        }
+        if shared.is_some() {
+            item(menu, MF_STRING, MENU_SHOW_SHARE, "Show the shared link");
+            item(menu, MF_STRING, MENU_STOP_SHARING, "Stop sharing the link");
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         item(menu, MF_STRING, MENU_QUIT, "Quit");
@@ -211,6 +264,22 @@ fn tray_menu(x: i32, y: i32) {
         let _ = DestroyMenu(menu);
         match cmd.0 as usize {
             MENU_OPEN => post(Action::Show),
+            MENU_STOP_SHARING => with_ctrl(|c| c.stop_sharing()),
+            MENU_CLOSE_CARDS => with_ctrl(|c| c.put_away_cards(false)),
+            MENU_CLOSE_REQUEST => with_ctrl(|c| c.put_away_cards(true)),
+            MENU_SHOW_ARRIVED => post(Action::Notice(NoticeKind::Transfers)),
+            MENU_SHOW_SHARE => post(Action::Notice(NoticeKind::Share)),
+            MENU_REQUEST => {
+                if let Some((id, _)) = asking {
+                    post(Action::Notice(NoticeKind::Request(id)));
+                }
+            }
+            // With transfers under way, quitting stops them: it asks, and can wait for them.
+            MENU_QUIT if active > 0 => match ask_quit(active) {
+                Quit::Now => post(Action::Quit),
+                Quit::WhenDone => with_ctrl(|c| c.quit_when_done()),
+                Quit::No => {}
+            },
             MENU_QUIT => post(Action::Quit),
             id @ (MENU_EVERYONE | MENU_MINE | MENU_OFF) => with_ctrl(|c| {
                 c.set_receive_mode(match id {
@@ -221,6 +290,54 @@ fn tray_menu(x: i32, y: i32) {
             }),
             _ => {}
         }
+    }
+}
+
+enum Quit {
+    Now,
+    WhenDone,
+    No,
+}
+
+/// Asks before quitting while transfers are under way: now (stopping them), once they've
+/// finished, or not.
+fn ask_quit(active: usize) -> Quit {
+    use windows::Win32::UI::Controls::{TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TDCBF_CANCEL_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TaskDialogIndirect};
+    const LATER: i32 = 100;
+    const NOW: i32 = 101;
+    let title = wide("Zipp");
+    let main = wide("Quit Zipp now?");
+    let body = wide(&if active == 1 {
+        "A transfer is still in progress. Quitting now stops it.".to_owned()
+    } else {
+        format!("{active} transfers are still in progress. Quitting now stops them.")
+    });
+    let later = wide(if active == 1 { "Quit when it's done" } else { "Quit when they're done" });
+    let now = wide("Quit now");
+    let buttons = [
+        TASKDIALOG_BUTTON { nButtonID: LATER, pszButtonText: PCWSTR(later.as_ptr()) },
+        TASKDIALOG_BUTTON { nButtonID: NOW, pszButtonText: PCWSTR(now.as_ptr()) },
+    ];
+    let config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        pszWindowTitle: PCWSTR(title.as_ptr()),
+        pszMainInstruction: PCWSTR(main.as_ptr()),
+        pszContent: PCWSTR(body.as_ptr()),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: LATER,
+        ..Default::default()
+    };
+    let mut pressed = 0;
+    if unsafe { TaskDialogIndirect(&config, Some(&mut pressed), None, None) }.is_err() {
+        return Quit::No;
+    }
+    match pressed {
+        NOW => Quit::Now,
+        LATER => Quit::WhenDone,
+        _ => Quit::No,
     }
 }
 
@@ -304,12 +421,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let (x, y) = ((wp.0 & 0xffff) as i16 as i32, ((wp.0 >> 16) & 0xffff) as i16 as i32);
                     tray_menu(x, y);
                 }
-                NIN_BALLOONUSERCLICK => {
-                    if let Some(k) = LAST_NOTICE.lock().unwrap().take() {
-                        post(Action::Notice(k));
-                    }
-                }
-                NIN_BALLOONTIMEOUT => {
+                // One clicked after it timed out (from the notification centre) has nothing kept for
+                // it: it opens Zipp.
+                NIN_BALLOONUSERCLICK => match LAST_NOTICE.lock().unwrap().take() {
+                    Some(k) => post(Action::Notice(k)),
+                    None => post(Action::Show),
+                },
+                NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT => {
                     LAST_NOTICE.lock().unwrap().take();
                 }
                 _ => {}
@@ -411,7 +529,14 @@ pub fn activity(window: Option<HWND>, a: &zipp_ui::Activity) {
     let pct = a.fraction().map(|f| (f * 100.0).floor() as u32);
     // Everything that's going on is waiting for the network to come back.
     let stalled = busy && a.reconnecting == a.active();
+    // Everything has gone across, and is being saved or waiting for word that it was: busy,
+    // with no amount left to show.
+    let finishing = busy && a.finishing == a.active();
     let what = match (a.sending, a.receiving) {
+        // A dropped connection is the news, even beside others being saved.
+        _ if finishing && a.reconnecting > 0 => "reconnecting to confirm".into(),
+        _ if finishing && a.checking == a.active() => "checking whether it arrived".into(),
+        _ if finishing => "finishing".into(),
         _ if stalled => "reconnecting".into(),
         (0, 0) => String::new(),
         (s, 0) => {
@@ -432,6 +557,7 @@ pub fn activity(window: Option<HWND>, a: &zipp_ui::Activity) {
     };
     let tip = match (busy, pct) {
         (false, _) => String::new(),
+        _ if finishing => format!("{} – {what}", util::APP_NAME),
         (true, Some(p)) => format!("{} – {what}, {p}%", util::APP_NAME),
         (true, None) => format!("{} – {what}", util::APP_NAME),
     };
@@ -464,6 +590,10 @@ pub fn activity(window: Option<HWND>, a: &zipp_ui::Activity) {
                 match (busy, a.fraction()) {
                     (false, _) => {
                         let _ = tb.SetProgressState(h, TBPF_NOPROGRESS);
+                    }
+                    // A full bar would look finished, and a paused full one stuck.
+                    _ if finishing => {
+                        let _ = tb.SetProgressState(h, TBPF_INDETERMINATE);
                     }
                     (true, Some(f)) => {
                         // Yellow while it waits to reconnect, as Windows shows a paused copy.

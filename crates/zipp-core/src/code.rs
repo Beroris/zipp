@@ -151,9 +151,9 @@ struct Ticket {
     purpose: Purpose,
     secret: [u8; SECRET_LEN],
     expires: Instant,
-    /// A receive-once code, once a device has used it: only that device may carry on with it
-    /// (reconnecting part-way), until its transfer is done.
-    bound: Option<DeviceId>,
+    /// A receive-once code, once a device has used it: only that device may carry on with it,
+    /// and only with that one transfer (reconnecting part-way), until it's done.
+    bound: Option<(DeviceId, [u8; 16])>,
 }
 
 /// The codes on show, at most one of each kind.
@@ -161,7 +161,13 @@ struct Ticket {
 pub struct Tickets {
     live: Vec<Ticket>,
     misses: u32,
+    /// Pairing codes just used, and by whom: if the yes didn't get back to that device, it can ask
+    /// again with the same code for a minute and hear it again.
+    spent: Vec<([u8; SECRET_LEN], DeviceId, Instant)>,
 }
+
+/// How long a used pairing code still answers the device that used it.
+const PAIR_REPLAY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What a claim on a code came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,11 +198,27 @@ impl Tickets {
         self.live.retain(|t| t.purpose != purpose || t.bound.is_some());
     }
 
+    /// The device was just taken off this person's list: a pairing code it used no longer
+    /// answers it, so asking again can't put it back.
+    pub fn unspend(&mut self, by: DeviceId) {
+        self.spent.retain(|(_, d, _)| *d != by);
+    }
+
+    /// Takes every code of a kind away, even one in use: receiving from nobody.
+    pub fn forget(&mut self, purpose: Purpose) {
+        self.live.retain(|t| t.purpose != purpose);
+    }
+
     /// Checks a claim from `by`. A pairing code is spent at once; a receive-once code is bound to
-    /// the first device that uses it.
-    pub fn claim(&mut self, purpose: Purpose, secret: &[u8], by: DeviceId) -> Claimed {
+    /// the first device that uses it and to what it sends with it (`transfer`, which a pairing
+    /// code doesn't look at): one code, one send.
+    pub fn claim(&mut self, purpose: Purpose, secret: &[u8], by: DeviceId, transfer: [u8; 16]) -> Claimed {
         let now = Instant::now();
         self.live.retain(|t| t.expires > now);
+        self.spent.retain(|(_, _, until)| *until > now);
+        if purpose == Purpose::Pair && self.spent.iter().any(|(s, d, _)| *d == by && same(s, secret)) {
+            return Claimed::Again;
+        }
         let found = self.live.iter().position(|t| t.purpose == purpose && same(&t.secret, secret));
         let Some(k) = found else {
             self.misses += 1;
@@ -209,16 +231,17 @@ impl Tickets {
         let t = &mut self.live[k];
         match (purpose, t.bound) {
             (Purpose::Pair, _) => {
-                self.live.remove(k);
+                let t = self.live.remove(k);
+                self.spent.push((t.secret, by, now + PAIR_REPLAY));
                 Claimed::Fresh
             }
             (Purpose::Once, None) => {
-                t.bound = Some(by);
+                t.bound = Some((by, transfer));
                 // Long enough to ride out a reconnect or two.
                 t.expires = now + ONCE_LIFE;
                 Claimed::Fresh
             }
-            (Purpose::Once, Some(d)) if d == by => {
+            (Purpose::Once, Some(bound)) if bound == (by, transfer) => {
                 t.expires = now + ONCE_LIFE;
                 Claimed::Again
             }
@@ -274,15 +297,23 @@ mod tests {
         let (a, b) = (DeviceId([1; 32]), DeviceId([2; 32]));
         let mut t = Tickets::default();
         let (s, _) = t.issue(Purpose::Pair);
-        assert_eq!(t.claim(Purpose::Once, &s, a), Claimed::No);
-        assert_eq!(t.claim(Purpose::Pair, &s, a), Claimed::Fresh);
-        assert_eq!(t.claim(Purpose::Pair, &s, a), Claimed::No);
+        let (one, two) = ([1; 16], [2; 16]);
+        assert_eq!(t.claim(Purpose::Once, &s, a, one), Claimed::No);
+        assert_eq!(t.claim(Purpose::Pair, &s, a, one), Claimed::Fresh);
+        // The device that used it can hear the yes again; nobody else can use it.
+        assert_eq!(t.claim(Purpose::Pair, &s, a, two), Claimed::Again);
+        assert_eq!(t.claim(Purpose::Pair, &s, b, one), Claimed::No);
+        // Taken off the list since: asking again doesn't put it back.
+        t.unspend(a);
+        assert_eq!(t.claim(Purpose::Pair, &s, a, one), Claimed::No);
 
         let (s, _) = t.issue(Purpose::Once);
-        assert_eq!(t.claim(Purpose::Once, &s, a), Claimed::Fresh);
-        assert_eq!(t.claim(Purpose::Once, &s, a), Claimed::Again);
-        assert_eq!(t.claim(Purpose::Once, &s, b), Claimed::No);
+        assert_eq!(t.claim(Purpose::Once, &s, a, one), Claimed::Fresh);
+        // The same send, reconnecting, carries on; another send from the same device doesn't.
+        assert_eq!(t.claim(Purpose::Once, &s, a, one), Claimed::Again);
+        assert_eq!(t.claim(Purpose::Once, &s, a, two), Claimed::No);
+        assert_eq!(t.claim(Purpose::Once, &s, b, one), Claimed::No);
         t.spend(&s);
-        assert_eq!(t.claim(Purpose::Once, &s, a), Claimed::No);
+        assert_eq!(t.claim(Purpose::Once, &s, a, one), Claimed::No);
     }
 }

@@ -1,6 +1,6 @@
-import { Theme, Icons } from "theme.slint";
+import { Theme, Icons, Modal } from "theme.slint";
 import { App, TransferRow, HistoryRow } from "state.slint";
-import { Icon, Button, IconButton, Meter, EmptyState, Caps, Disc, Divider, Card } from "widgets.slint";
+import { Icon, Button, IconButton, Meter, Spinner, EmptyState, Caps, Disc, Divider, Card, FocusRing, Confirm, Panel, MenuItem, MenuSeparator } from "widgets.slint";
 import { ScrollView } from "table.slint";
 
 // The heading line of a page: its title on the left, actions on the right.
@@ -8,7 +8,7 @@ component Header inherits HorizontalLayout {
     in property <string> title;
     in property <string> sub;
     spacing: 8px;
-    padding-right: 8px;
+    padding-right: 14px;
     height: Theme.touch ? 44px : self.preferred-height;
     VerticalLayout {
         alignment: center;
@@ -25,37 +25,75 @@ component Moving inherits VerticalLayout {
     in property <TransferRow> t;
     property <int> percent: Math.floor(t.progress * 100);
     padding-top: 12px;
-    padding-bottom: 16px;
-    padding-left: 16px;
-    padding-right: 10px;
+    padding-bottom: 14px;
+    padding-left: 14px;
+    padding-right: 14px;
     spacing: 0px;
     accessible-role: list-item;
     accessible-label: t.title;
     accessible-description: t.status;
+    // The widest its button says, and who it's with and how much on one line, measured, not
+    // shown (in a box of no size, so they take no room).
+    Rectangle {
+        height: 0px;
+        stop-widest := Text { text: "Stop checking"; font-size: 12.5px; font-weight: 500; visible: false; accessible-role: none; }
+        meta := Text { text: root.t.peer + " · " + root.t.size; font-size: 12px; visible: false; accessible-role: none; }
+    }
+    // The room its words have: the card less its padding, its sign, its button and the gaps.
+    property <length> room: root.width - 28px - 36px - 13px - (root.t.can-cancel ? 13px + stop-widest.preferred-width + 24px : 0px);
+    // Laid out like a finished line (its sign, name and who it's with, actions on the right), so
+    // the list reads as one.
     HorizontalLayout {
-        height: 24px;
+        spacing: 13px;
+        Disc { icon: root.t.incoming ? Icons.arrow-down : Icons.arrow-up; size: 36px; y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text { text: root.t.title; color: Theme.text; font-size: Theme.touch ? 17px : 14px; font-weight: 500; overflow: elide; }
+            // Who it's with and how much: on one line if they fit, otherwise each on its own, as
+            // on a finished line, rather than cutting either short.
+            if Theme.touch || meta.preferred-width <= root.room: Text { text: meta.text; color: Theme.secondary; font-size: 12px; overflow: elide; preferred-width: 0px; }
+            if !Theme.touch && meta.preferred-width > root.room: VerticalLayout {
+                spacing: 2px;
+                Text { text: root.t.peer; color: Theme.secondary; font-size: 12px; overflow: elide; preferred-width: 0px; }
+                Text { text: root.t.size; color: Theme.secondary; font-size: 12px; overflow: elide; preferred-width: 0px; }
+            }
+        }
+        // Named, not a cross: a cross on a finished line only takes it off the list. Gone once
+        // it has all got there and is being put in place, when stopping it wouldn't; back as
+        // "Stop waiting" when there's been no word for a while. As wide whatever it says, so
+        // the cards' buttons line up.
+        if root.t.can-cancel: Button {
+            // Shown from History by the keyboard: once the card is in view, the keyboard comes
+            // here, to what stops it.
+            property <int> asked: App.show-focus;
+            changed asked => {
+                if App.show-transfer == root.t.id {
+                    self.focus-ring();
+                }
+            }
+            text: root.t.stop; min-width: Theme.touch ? 0px : stop-widest.preferred-width + 24px; height: 30px; font-size: 12.5px; y: (parent.height - self.height) / 2; clicked => { App.cancel(root.t.id); } }
+    }
+    // Waiting for an answer, or getting ready: no bar, which would read as stuck, but the
+    // turning ring, as Windows shows something under way with no end in sight yet.
+    if root.t.state == 0 && root.t.phase == 0: HorizontalLayout {
+        padding-top: 12px;
         spacing: 6px;
-        Icon { d: root.t.incoming ? Icons.arrow-down : Icons.arrow-up; size: 14px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
-        Text { text: root.t.peer; color: Theme.secondary; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-        IconButton { icon: Icons.close; tip: "Cancel"; size: 26px; icon-size: 14px; ink: Theme.tertiary; clicked => { App.cancel(root.t.id); } }
+        Spinner { size: 14px; ink: Theme.text; y: 1px; }
+        Text {
+            text: root.t.status;
+            color: Theme.text;
+            font-size: 12.5px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
     }
-    Text { text: root.t.title; color: Theme.text; font-size: Theme.touch ? 17px : 14px; font-weight: 600; overflow: elide; }
-    Rectangle { height: 3px; }
-    Text { text: root.t.size; color: Theme.secondary; font-size: 12px; overflow: elide; }
-    // Waiting for an answer, or getting ready: no bar, which would read as stuck.
-    if root.t.state == 0: Text {
-        text: root.t.status;
-        color: Theme.text;
-        font-size: 12.5px;
-        wrap: word-wrap;
-        height: self.preferred-height + 14px;
-        vertical-alignment: bottom;
-    }
-    if root.t.state == 1 && !root.t.reconnecting: VerticalLayout {
+    if root.t.state == 1 && !root.t.reconnecting && root.t.phase == 0: VerticalLayout {
         padding-top: 14px;
         spacing: 4px;
         HorizontalLayout {
-            Text { text: root.t.incoming ? "Receiving" : "Sending"; color: Theme.secondary; font-size: 12px; vertical-alignment: bottom; horizontal-stretch: 1; }
+            Text { text: root.t.doing; color: Theme.secondary; font-size: 12px; vertical-alignment: bottom; horizontal-stretch: 1; overflow: elide; }
             Text { text: root.percent; color: Theme.text; font-size: Theme.figure; font-weight: 500; letter-spacing: -0.6px; vertical-alignment: bottom; }
             Text { text: "%"; color: Theme.secondary; font-size: 14px; vertical-alignment: bottom; }
         }
@@ -66,76 +104,332 @@ component Moving inherits VerticalLayout {
             Text { text: root.t.left; color: Theme.secondary; font-size: 12px; horizontal-alignment: right; }
         }
     }
-    if root.t.reconnecting: VerticalLayout {
+    // All of it across: what's happening now is the news, with a turning ring to say it's still
+    // at work, and the bar full, since it has all gone. Laid out as while moving, so the card
+    // keeps its height as it gets there, and the same however it goes on: saved over there,
+    // waiting to hear, reaching it again to hear.
+    if root.t.phase > 0: VerticalLayout {
         padding-top: 14px;
-        spacing: 8px;
+        spacing: 4px;
+        // What's happening leads, where the figure was. No "100%": it isn't done. In the middle
+        // of the room the figure had, so the card keeps its height as it gets there, with no gap
+        // above or below it.
         HorizontalLayout {
-            spacing: 7px;
-            Icon { d: Icons.refresh; size: 14px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
-            Text { text: "Reconnecting…"; color: Theme.text; font-size: 12.5px; horizontal-stretch: 1; }
-            Text { text: root.t.moved; color: Theme.secondary; font-size: 12px; }
+            spacing: 6px;
+            Spinner { size: 14px; ink: Theme.text; y: (parent.height - self.height) / 2; }
+            Text { text: root.t.doing; color: Theme.text; font-size: 13px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Text { text: "0"; font-size: Theme.figure; width: 0px; color: transparent; accessible-role: none; }
+        }
+        // Grey: it has all gone across, and orange is for what's still moving. Still, and not
+        // the accent, since it isn't done (a full bar in Windows means finished); the ring is
+        // what moves.
+        Meter { value: 1; ink: Theme.secondary.with-alpha(0.6); }
+        HorizontalLayout {
+            padding-top: 4px;
+            Text { text: root.t.note; color: Theme.secondary; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
+        }
+    }
+    // The connection dropped mid-way: laid out as while moving, greyed, with how far it got.
+    if root.t.reconnecting && root.t.phase == 0: VerticalLayout {
+        padding-top: 14px;
+        spacing: 4px;
+        HorizontalLayout {
+            HorizontalLayout {
+                spacing: 6px;
+                horizontal-stretch: 1;
+                Spinner { size: 14px; ink: Theme.text; y: parent.height - self.height - 2px; }
+                Text { text: "Reconnecting…"; color: Theme.text; font-size: 13px; font-weight: 500; vertical-alignment: bottom; horizontal-stretch: 1; overflow: elide; }
+            }
+            Text { text: root.percent; color: Theme.secondary; font-size: Theme.figure; font-weight: 500; letter-spacing: -0.6px; vertical-alignment: bottom; }
+            Text { text: "%"; color: Theme.secondary; font-size: 14px; vertical-alignment: bottom; }
         }
         Meter { value: root.t.progress; ink: Theme.secondary.with-alpha(0.6); stitch: false; }
+        HorizontalLayout {
+            padding-top: 4px;
+            Text { text: root.t.moved; color: Theme.secondary; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
+        }
     }
 }
 
-// Something finished, failed or stopped: one line. What arrived opens with a click (a tap on a
-// phone).
+// Something finished, failed or stopped: one line over a hairline. What arrived opens with a
+// click, with Return, or with "Open"; the rest is in its menu, from "More", a right-click, or
+// Shift+F10 or the menu key when the line has the keyboard.
 component Finished inherits Rectangle {
     in property <TransferRow> t;
-    height: Theme.touch ? 64px : 60px;
+    // Took the keyboard: where it is, so the list can scroll it into view.
+    callback focused(length, length);
+    // Whether focus came by Tab, so the ring shows for the keyboard only.
+    property <bool> keyed;
+    property <length> menu-x;
+    property <length> menu-y;
+    // The menu's items: 0 open, 1 show in folder, 2 copy, 3 try again, 4 remove from the list.
+    property <[bool]> has: [t.can-open, t.can-reveal, t.can-copy, t.can-retry, true];
+    property <string> fix-text: t.again == 1 ? "Check whether it arrived" : t.again == 2 ? "Send again" : "Try again";
+    // Changed while the menu is open: the cursor leaves it (as in History).
+    changed fix-text => { if root.cursor == 3 { root.cursor = -1; } }
+    // The widest a line's button says, measured, not shown: each is that wide, as in History.
+    widest := Text { text: "Send again"; font-size: 12.5px; font-weight: 500; visible: false; accessible-role: none; }
+    // The room its words have: the line less its sign, its buttons and the gaps between.
+    property <length> room: root.width - 14px - 6px - 36px - 2 * 13px - acts.preferred-width;
+    // Who it was with and how much, measured on one line, not shown.
+    meta := Text { text: root.t.peer + " · " + root.t.size; font-size: 12px; visible: false; accessible-role: none; }
+    // The item for the arrow keys, or -1 (opened by the pointer, nothing picked yet).
+    property <int> cursor: -1;
+    // Opened from the keyboard: the line gets the focus back after.
+    property <bool> by-key;
+    // One that didn't get there says why and what to do, whole: the line grows to fit, as in History.
+    height: Theme.touch ? 64px : max(60px, fwords.preferred-height + 22px);
     accessible-role: list-item;
     accessible-label: t.title;
-    accessible-description: t.status;
-    accessible-action-default => { if root.t.can-open { App.open-transfer(root.t.id); } }
+    accessible-description: t.peer + ", " + t.size + ", " + t.status;
+    accessible-action-default => { if Modal.open { return; } root.main(); }
+    // Told to take the keyboard: a line beside it went, the list was rebuilt under it, or the
+    // arrow keys came here.
+    property <int> want: App.focus-transfer;
+    changed want => { root.take-focus(); }
+    init => { root.take-focus(); }
+    function take-focus() {
+        if App.focus-transfer == root.t.id && !Theme.touch {
+            App.focus-transfer = -1;
+            root.keyed = App.list-keyed;
+            fs.focus();
+        }
+    }
+    function remove(by-key: bool) {
+        App.removed-by-key = by-key;
+        App.dismiss-transfer(root.t.id);
+    }
+
+    // What a click or Return does: open what arrived, or try again.
+    function main() {
+        if root.t.can-open {
+            App.open-transfer(root.t.id);
+        } else if root.t.can-retry {
+            App.retry(root.t.id);
+        }
+    }
+    function open-menu(x: length, y: length, by-key: bool) {
+        if Theme.touch { return; }
+        root.menu-x = max(0px, min(x, root.width - 264px));
+        root.menu-y = y;
+        root.by-key = by-key;
+        root.cursor = -1;
+        if by-key { root.step(1); }
+        menu.show();
+    }
+    // The next item there is, round the end.
+    function step(by: int) {
+        let from = root.cursor < 0 ? (by > 0 ? -1 : 5) : root.cursor;
+        let a = Math.mod(from + by + 5, 5);
+        let b = Math.mod(a + by + 5, 5);
+        let c = Math.mod(b + by + 5, 5);
+        let d = Math.mod(c + by + 5, 5);
+        let e = Math.mod(d + by + 5, 5);
+        // With no other item, the highlight stays where it is.
+        root.cursor = root.has[a] ? a : root.has[b] ? b : root.has[c] ? c : root.has[d] ? d : root.has[e] ? e : root.cursor;
+    }
+    function pick(k: int) {
+        if k < 0 || !root.has[k] { return; }
+        menu.close();
+        if root.by-key && k < 3 {
+            root.keyed = true;
+            fs.focus();
+        }
+        if k == 0 {
+            App.open-transfer(root.t.id);
+        } else if k == 1 {
+            App.reveal-transfer(root.t.id);
+        } else if k == 2 {
+            App.copy-transfer(root.t.id);
+        } else if k == 3 {
+            App.retry(root.t.id);
+        } else {
+            root.remove(root.by-key);
+        }
+    }
+
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+    // Over the rules above and below it too, so a picked-out line reads as one block, and
+    // within the column, as a Windows list's are: the line's contents sit inside it instead.
     Rectangle {
-        x: -8px;
-        width: parent.width + 16px;
+        y: -1px;
+        height: parent.height + 1px;
         border-radius: Theme.radius-small;
-        background: root.t.can-open && (ta.pressed || (ta.has-hover && !Theme.touch)) ? Theme.hover : transparent;
+        // The line with the keyboard is the one picked out, by a click or by Tab.
+        background: Theme.touch ? (root.t.can-open && ta.pressed ? Theme.hover : transparent)
+            : fs.has-focus ? Theme.selected : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
         animate background { duration: Theme.quick; }
     }
     ta := TouchArea {
-        enabled: root.t.can-open;
-        mouse-cursor: root.t.can-open ? pointer : default;
-        clicked => { App.open-transfer(root.t.id); }
+        // As in a Windows list: a click picks the line out (its keys then work: Return, Delete, the
+        // menu key), a double-click opens it. A phone opens with a tap.
+        clicked => {
+            if Theme.touch {
+                if root.t.can-open { App.open-transfer(root.t.id); }
+            } else {
+                root.keyed = false;
+                fs.focus();
+            }
+        }
+        double-clicked => { if !Theme.touch && root.t.can-open { App.open-transfer(root.t.id); } }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.open-menu(self.mouse-x, self.mouse-y + 2px, false);
+            }
+        }
     }
+    fs := FocusScope {
+        enabled: !Theme.touch && !Modal.open;
+        focus-on-click: false;
+        // The list's one Tab stop: its current line.
+        focus-on-tab-navigation: App.tab-transfer == root.t.id;
+        // Back from its menu by the keyboard (or to the window), the ring stays.
+        focus-gained(r) => {
+            root.keyed = r == FocusReason.tab-navigation || ((r == FocusReason.programmatic || r == FocusReason.window-activation) && root.keyed);
+            App.tab-transfer = root.t.id;
+            App.list-focus = 1;
+            App.list-keyed = root.keyed;
+            root.focused(root.absolute-position.y, root.height);
+        }
+        // Gone to something else in the window: the list hasn't the keyboard any more.
+        focus-lost(r) => {
+            if r != FocusReason.window-activation && App.list-focus == 1 && App.tab-transfer == root.t.id {
+                App.list-focus = -1;
+            }
+        }
+        key-pressed(e) => {
+            if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                root.open-menu(root.width - 236px, root.height - 6px, true);
+                return accept;
+            }
+            // Through the list, as in any Windows list.
+            if e.text == Key.DownArrow { App.list-keyed = true; App.step-transfer(root.t.id, 1); return accept; }
+            if e.text == Key.UpArrow { App.list-keyed = true; App.step-transfer(root.t.id, -1); return accept; }
+            if e.text == Key.Home { App.list-keyed = true; App.step-transfer(root.t.id, -2); return accept; }
+            if e.text == Key.End { App.list-keyed = true; App.step-transfer(root.t.id, 2); return accept; }
+            if e.text == Key.Return { root.main(); return accept; }
+            if e.text == Key.Delete { root.remove(true); return accept; }
+            if e.modifiers.control && (e.text == "c" || e.text == "C") && root.t.can-copy { App.copy-transfer(root.t.id); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed && !Modal.open; y: -1px; height: parent.height + 1px; border-radius: Theme.radius-small; }
     HorizontalLayout {
-        padding-left: 2px;
+        // Inside the picked-out block, like the lines in History; its sign in line with the
+        // cards' above.
+        padding-left: 14px;
+        padding-right: 6px;
         spacing: 13px;
+        // Which way it went, as in History; red if it failed, faint if it was stopped.
         Disc {
-            icon: root.t.state == 2 ? Icons.check : root.t.state == 3 ? Icons.warning : Icons.close;
+            icon: root.t.incoming ? Icons.arrow-down : Icons.arrow-up;
             size: 36px;
             ink: root.t.state == 3 ? Theme.danger : root.t.state == 4 ? Theme.tertiary : Theme.secondary;
             y: (parent.height - self.height) / 2;
         }
-        VerticalLayout {
+        fwords := VerticalLayout {
             alignment: center;
             spacing: 3px;
             horizontal-stretch: 1;
             Text { text: root.t.title; color: root.t.state == 4 ? Theme.secondary : Theme.text; font-size: 14px; font-weight: 500; overflow: elide; }
-            Text {
-                text: root.t.state == 2 ? root.t.peer + " · " + root.t.size : root.t.status;
+            // Who it was with and how much, on one line if they fit; if not, each on a line of
+            // its own, the device's name first, rather than cutting the name short. (Neither asks
+            // for room of its own: the line's room decides which.) One that didn't get there
+            // says so too, so two to different devices can be told apart, with why under it.
+            if meta.preferred-width <= root.room: Text { text: meta.text; color: Theme.secondary; font-size: 12px; overflow: elide; preferred-width: 0px; }
+            if meta.preferred-width > root.room: VerticalLayout {
+                spacing: 2px;
+                Text { text: root.t.peer; color: Theme.secondary; font-size: 12px; overflow: elide; preferred-width: 0px; }
+                Text { text: root.t.size; color: Theme.secondary; font-size: 12px; overflow: elide; preferred-width: 0px; }
+            }
+            if root.t.state != 2: Text {
+                text: root.t.status;
                 color: root.t.state == 3 ? Theme.danger : Theme.secondary;
                 font-size: 12px;
+                wrap: Theme.touch ? TextWrap.no-wrap : TextWrap.word-wrap;
                 overflow: elide;
             }
         }
-        HorizontalLayout {
-            spacing: 2px;
-            if root.t.can-open && !Theme.touch: IconButton { icon: Icons.folder; tip: "Show in folder"; y: (parent.height - self.height) / 2; clicked => { App.reveal-transfer(root.t.id); } }
-            if root.t.can-open: Button { text: "Open"; height: 32px; y: (parent.height - self.height) / 2; clicked => { App.open-transfer(root.t.id); } }
-            if root.t.can-retry: IconButton { icon: Icons.retry; tip: "Try again"; y: (parent.height - self.height) / 2; clicked => { App.retry(root.t.id); } }
-            IconButton { icon: Icons.close; tip: "Remove from list"; ink: Theme.tertiary; y: (parent.height - self.height) / 2; clicked => { App.dismiss-transfer(root.t.id); } }
+        acts := HorizontalLayout {
+            spacing: 4px;
+            // The line has the keyboard, so these aren't Tab stops of their own.
+            if root.t.can-open: Button { text: "Open"; label: "Open " + root.t.title; min-width: Theme.touch ? 0px : widest.preferred-width + 24px; height: 30px; font-size: 12.5px; tab-stop: false; y: (parent.height - self.height) / 2; clicked => { App.open-transfer(root.t.id); } }
+            if root.t.can-retry: Button { text: root.t.again == 1 ? "Check" : root.t.again == 2 ? "Send again" : "Try again"; label: root.t.again == 1 ? "Check whether " + root.t.title + " arrived" : ""; min-width: Theme.touch ? 0px : widest.preferred-width + 24px; height: 30px; font-size: 12.5px; tab-stop: false; y: (parent.height - self.height) / 2; clicked => { App.retry(root.t.id); } }
+            if !Theme.touch: IconButton { icon: Icons.more; tip: "More"; ink: Theme.secondary; tab-stop: false; y: (parent.height - self.height) / 2; clicked => { root.open-menu(root.width - 236px, root.height - 6px, false); } }
+            if Theme.touch: IconButton { icon: Icons.close; tip: "Remove from list"; ink: Theme.tertiary; y: (parent.height - self.height) / 2; clicked => { App.dismiss-transfer(root.t.id); } }
+        }
+    }
+    menu := PopupWindow {
+        // A request coming in goes over everything, and a menu left open would sit over it, still
+        // taking clicks: it closes.
+        property <int> asks: App.requests.length;
+        changed asks => { if self.asks > 0 { menu.close(); } }
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 256px;
+        close-policy: close-on-click-outside;
+        Panel {
+            border-radius: Theme.radius-menu;
+            menu: true;
+            FocusScope {
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow { root.step(1); return accept; }
+                    if e.text == Key.UpArrow { root.step(-1); return accept; }
+                    if e.text == Key.Home { root.cursor = -1; root.step(1); return accept; }
+                    if e.text == Key.End { root.cursor = 4; return accept; }
+                    if e.text == Key.Return || e.text == " " { root.pick(root.cursor); return accept; }
+                    // The keys its items show work here too.
+                    if e.text == Key.Delete { root.pick(4); return accept; }
+                    if e.modifiers.control && (e.text == "c" || e.text == "C") && root.has[2] { root.pick(2); return accept; }
+                    if e.text == Key.Escape || e.text == Key.Tab {
+                        menu.close();
+                        fs.focus();
+                        return accept;
+                    }
+                    // A letter goes to the next item starting with it, and picks it if it's the only one,
+                    // as in a Windows menu.
+                    if !e.modifiers.control && !e.modifiers.alt {
+                        let k = App.menu-letter([root.has[0] ? "Open" : "", root.has[1] ? "Show in folder" : "", root.has[2] ? "Copy" : "", root.has[3] ? root.fix-text : "", "Remove from list"], root.cursor, e.text);
+                        if k >= 1000 { root.pick(k - 1000); return accept; }
+                        if k >= 0 { root.cursor = k; return accept; }
+                        if k == -1 { return accept; }
+                    }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 2px;
+                    if root.t.can-open: MenuItem { icon: Icons.open; text: "Open"; strong: true; current: root.cursor == 0; changed hovered => { if self.hovered { root.cursor = 0; } } clicked => { root.pick(0); } }
+                    if root.t.can-reveal: MenuItem { icon: Icons.folder; text: "Show in folder"; current: root.cursor == 1; changed hovered => { if self.hovered { root.cursor = 1; } } clicked => { root.pick(1); } }
+                    if root.t.can-copy: MenuItem { icon: Icons.copy; text: "Copy"; shortcut: "Ctrl+C"; current: root.cursor == 2; changed hovered => { if self.hovered { root.cursor = 2; } } clicked => { root.pick(2); } }
+                    if root.t.can-retry: MenuItem { icon: root.t.again == 2 ? Icons.send : Icons.retry; text: root.fix-text; strong: !root.t.can-open; current: root.cursor == 3; changed hovered => { if self.hovered { root.cursor = 3; } } clicked => { root.pick(3); } }
+                    if root.t.can-open || root.t.can-reveal || root.t.can-copy || root.t.can-retry: MenuSeparator { }
+                    MenuItem { icon: Icons.close; text: "Remove from list"; shortcut: "Del"; current: root.cursor == 4; changed hovered => { if self.hovered { root.cursor = 4; } } clicked => { root.pick(4); } }
+                }
+            }
         }
     }
 }
 
 export component TransfersPage inherits Rectangle {
     property <int> finished: App.transfers.length - App.active-count;
+    // One shown from History: brought into view once its card is laid out, and picked out for
+    // a moment, fading back.
+    property <int> shown: App.show-transfer;
+    property <bool> seek: true;
+    changed shown => { if root.shown >= 0 { root.seek = true; } }
+    Timer {
+        interval: 1600ms;
+        running: App.show-transfer >= 0;
+        triggered => {
+            App.show-transfer = -1;
+            App.show-keyed = false;
+        }
+    }
     VerticalLayout {
         padding-left: Theme.gutter;
-        padding-right: Theme.gutter - 8px;
+        padding-right: Theme.gutter - 14px;
         padding-top: 22px;
         spacing: 0px;
         Header {
@@ -144,18 +438,76 @@ export component TransfersPage inherits Rectangle {
             if root.finished > 0 && !Theme.touch: Button { text: "Clear finished"; kind: 0; y: (parent.height - self.height) / 2; clicked => { App.clear-finished(); } }
         }
         Rectangle { height: Theme.touch ? 8px : 12px; }
-        if App.transfers.length > 0: ScrollView {
+        if App.transfers.length > 0: sv := ScrollView {
+            bleed: 8px;
             VerticalLayout {
                 alignment: start;
-                padding-right: 8px;
+                padding-left: 8px;
+                padding-right: 14px;
                 padding-bottom: 16px + App.bottom-space;
                 spacing: 0px;
-                for t in App.transfers: VerticalLayout {
+                for t in App.transfers: slot := VerticalLayout {
                     if t.state <= 1: VerticalLayout {
                         padding-bottom: 10px;
                         Card {
                             height: m.preferred-height;
+                            // Its button taking the keyboard (Tab, from above or below): the whole
+                            // card comes into view, as a finished line does.
+                            property <int> keyed: Modal.keyed;
+                            changed keyed => {
+                                let at = self.absolute-position.y;
+                                if Modal.keyed-y >= at && Modal.keyed-y < at + self.height {
+                                    let top = sv.absolute-position.y;
+                                    if at < top {
+                                        sv.content-y = Math.min(0px, sv.content-y + (top - at));
+                                    } else if at + self.height > top + sv.visible-height {
+                                        sv.content-y = Math.max(sv.visible-height - sv.content-height, sv.content-y - (at + self.height - top - sv.visible-height));
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                border-radius: parent.border-radius;
+                                background: App.show-transfer == t.id ? Theme.selected : transparent;
+                                animate background { duration: Theme.calm; }
+                            }
                             m := Moving { t: t; width: parent.width; }
+                            // Shown from History by the keyboard with nothing on it to press: the
+                            // keyboard comes to the card itself, which is read out, and Tab goes
+                            // on from there.
+                            held := FocusScope {
+                                focus-on-click: false;
+                                focus-on-tab-navigation: false;
+                                accessible-role: list-item;
+                                accessible-label: t.title;
+                                accessible-description: t.status;
+                                property <int> asked: App.show-focus;
+                                changed asked => {
+                                    if App.show-transfer == t.id && !t.can-cancel {
+                                        self.focus();
+                                    }
+                                }
+                            }
+                            // On the card's own edge, so the list's top doesn't cut it off.
+                            FocusRing { show: held.has-focus && !Modal.open; border-radius: parent.border-radius; }
+                        }
+                    }
+                    Timer {
+                        interval: 50ms;
+                        running: root.seek && App.show-transfer == t.id && t.state <= 1;
+                        triggered => {
+                            root.seek = false;
+                            // In view now: shown by the keyboard, the keyboard goes to it.
+                            if App.show-keyed {
+                                App.show-keyed = false;
+                                App.show-focus += 1;
+                            }
+                            let top = sv.absolute-position.y;
+                            let y = slot.absolute-position.y;
+                            if y < top {
+                                sv.content-y = Math.min(0px, sv.content-y + (top - y));
+                            } else if y + slot.height > top + sv.visible-height {
+                                sv.content-y = Math.max(sv.visible-height - sv.content-height, sv.content-y - (y + slot.height - top - sv.visible-height));
+                            }
                         }
                     }
                 }
@@ -167,7 +519,18 @@ export component TransfersPage inherits Rectangle {
                     if Theme.touch: Button { text: "Clear"; kind: 3; height: 28px; font-size: 12.5px; clicked => { App.clear-finished(); } }
                 }
                 for t in App.transfers: VerticalLayout {
-                    if t.state > 1: Finished { t: t; }
+                    if t.state > 1: Finished {
+                        t: t;
+                        focused(y, ht) => {
+                        // Into view, from the keyboard.
+                        let top = sv.absolute-position.y;
+                        if y < top {
+                            sv.content-y = Math.min(0px, sv.content-y + (top - y));
+                        } else if y + ht > top + sv.visible-height {
+                            sv.content-y = Math.max(sv.visible-height - sv.content-height, sv.content-y - (y + ht - top - sv.visible-height));
+                        }
+                    }
+                    }
                 }
             }
         }
@@ -184,72 +547,429 @@ export component TransfersPage inherits Rectangle {
     }
 }
 
+// A past transfer. One whose files are still there opens with a click or Return. Its menu (from
+// "More", a right-click, or Shift+F10 or the menu key) opens it, shows it in its folder, copies
+// it or takes it off the list; Delete takes it off too.
 component HistoryLine inherits Rectangle {
     in property <HistoryRow> h;
-    height: Theme.touch ? 64px : 58px;
+    // Took the keyboard: where it is, so the list can scroll it into view.
+    callback focused(length, length);
+    // Whether focus came by Tab, so the ring shows for the keyboard only.
+    property <bool> keyed;
+    property <length> menu-x;
+    property <length> menu-y;
+    // The menu's items: 0 open, 1 show in folder, 2 copy, 3 show in Transfers (while something's
+    // under way from it, whose progress is there), 4 its button's (check whether it arrived, or
+    // send again), or stopping what's under way, 5 remove from history (not while something's
+    // under way from it, which would put it back).
+    property <[bool]> has: [h.can-open, h.can-reveal, h.can-copy, h.stop != "", (h.act > 0 && !h.busy) || h.stop != "", h.stop == ""];
+    // What its fourth item says.
+    property <string> fix-text: h.stop != "" ? h.stop : h.act == 1 ? "Check whether it arrived" : h.act == 3 ? "Try again" : "Send again";
+    // The widest the line's button says, what this one's says, and one line of its name,
+    // measured, not shown.
+    widest := Text { text: "Stop checking"; font-size: 12.5px; font-weight: 500; visible: false; accessible-role: none; }
+    own := Text { text: root.h.button; font-size: 12.5px; font-weight: 500; visible: false; accessible-role: none; }
+    // Who it was with, and narrow, the time after it: on one line if it fits the words' room
+    // (worked out from the line's own width, not the words', which it would change), otherwise
+    // the time on a line of its own, rather than wrapping with a dot left at the end.
+    // One that failed keeps its size here: why goes on a line of its own.
+    property <string> who: root.h.ok || Theme.touch ? root.h.peer + " · " + root.h.detail
+        : root.h.size != "" ? root.h.peer + " · " + root.h.size : root.h.peer;
+    who-all := Text { text: root.who + " · " + root.h.when; font-size: 12px; visible: false; accessible-role: none; }
+    // The line's own lengths, for laying it out and for the words' room alike.
+    property <length> pad-left: 12px;
+    property <length> pad-right: 6px;
+    property <length> gap: 13px;
+    property <length> sign: 36px;
+    property <length> more-gap: 4px;
+    // The "…" button, an IconButton: 28px square.
+    property <length> more: 28px;
+    // Narrow, with no time column: the line less its padding, its sign, the gaps either side of
+    // the words, its button and "…".
+    property <length> word-room: root.width - root.pad-left - root.pad-right - root.sign - 2 * root.gap - root.slot - root.more-gap - root.more;
+    property <bool> who-fits: who-all.preferred-width <= root.word-room;
+    one-line := Text { text: "Xg"; font-size: 14px; font-weight: 500; visible: false; accessible-role: none; }
+    // The item for the arrow keys, or -1 (opened by the pointer, nothing picked yet).
+    property <int> cursor: -1;
+    // What the menu's item 4 does just now: if that changes while the menu is open (a check
+    // came back, say), the cursor leaves it, so Return can't do the new thing unasked.
+    property <string> fourth: root.h.stop != "" ? root.h.stop : root.h.act + "";
+    changed fourth => { if root.cursor == 4 { root.cursor = -1; } }
+    // Opened from the keyboard: the line gets the focus back after.
+    property <bool> by-key;
+    // Narrow (a small window): the time goes after who it was with, the name may take two
+    // lines, and the line under it wraps rather than cut off why it can't be opened.
+    property <bool> narrow: !Theme.touch && root.width < 460px;
+    // Open, Check or Send again, or one to stop what's under way.
+    property <bool> has-button: root.h.can-open || root.h.act > 0 || root.h.stop != "";
+    // Its room: the widest of them, so the times stay in a column; narrow, with the time beside
+    // the name instead, just its own (and none for a line without one), so the words get the rest.
+    property <length> slot: !root.narrow ? widest.preferred-width + 24px : root.has-button ? own.preferred-width + 24px : 0px;
+    // A failed one's reason wraps, so it can be read whole: the line grows to fit it.
+    height: Theme.touch ? 64px : max(58px, words.preferred-height + 22px);
     accessible-role: list-item;
     accessible-label: h.title;
-    accessible-action-default => { if root.h.can-open { App.open-history(root.h.index); } }
-    Rectangle {
-        x: -8px;
-        width: parent.width + 16px;
-        y: 1px;
-        height: parent.height - 2px;
-        border-radius: Theme.radius-small;
-        background: root.h.can-open && (ta.pressed || (ta.has-hover && !Theme.touch)) ? Theme.hover : transparent;
-        animate background { duration: Theme.quick; }
+    accessible-description: h.peer + (!h.ok && h.size != "" ? ", " + h.size : "") + ", " + h.detail + ", " + h.when;
+    accessible-action-default => { if Modal.open { return; } root.main(); }
+    // Told to take the keyboard: a line beside it went, the list was rebuilt under it, or the
+    // arrow keys came here.
+    property <int> want: App.focus-history;
+    changed want => { root.take-focus(); }
+    init => { root.take-focus(); }
+    function take-focus() {
+        if App.focus-history == root.h.index && !Theme.touch {
+            App.focus-history = -1;
+            root.keyed = App.list-keyed;
+            fs.focus();
+        }
+    }
+    function open-menu(x: length, y: length, by-key: bool) {
+        if Theme.touch { return; }
+        root.menu-x = max(0px, min(x, root.width - 264px));
+        root.menu-y = y;
+        root.by-key = by-key;
+        root.cursor = -1;
+        if by-key { root.step(1); }
+        menu.show();
+    }
+    // The next item there is, round the end.
+    function step(by: int) {
+        let from = root.cursor < 0 ? (by > 0 ? -1 : 6) : root.cursor;
+        let a = Math.mod(from + by + 6, 6);
+        let b = Math.mod(a + by + 6, 6);
+        let c = Math.mod(b + by + 6, 6);
+        let d = Math.mod(c + by + 6, 6);
+        let e = Math.mod(d + by + 6, 6);
+        let f = Math.mod(e + by + 6, 6);
+        // With no other item, the highlight stays where it is.
+        root.cursor = root.has[a] ? a : root.has[b] ? b : root.has[c] ? c : root.has[d] ? d : root.has[e] ? e : root.has[f] ? f : root.cursor;
+    }
+    function remove(by-key: bool) {
+        App.removed-by-key = by-key;
+        App.forget-history(root.h.index);
+    }
+    // What a double-click or Return does: open what arrived, or what its button does; with
+    // something under way from it, show that in Transfers (stopping it is its button's).
+    function main() {
+        if root.h.can-open {
+            App.open-history(root.h.index);
+        } else if root.h.stop != "" {
+            root.show-going(root.keyed && fs.has-focus);
+        } else if root.h.busy {
+            return;
+        } else if root.h.act == 1 {
+            App.check-history(root.h.index);
+        } else if root.h.act >= 2 {
+            App.resend-history(root.h.index);
+        }
+    }
+    // Over to Transfers, where its progress is, with its card brought into view.
+    function show-going(by-key: bool) {
+        App.show-keyed = by-key;
+        App.show-transfer = root.h.under-way;
+        App.navigate(1);
+    }
+    function pick(k: int) {
+        if k < 0 || !root.has[k] { return; }
+        menu.close();
+        if root.by-key && k < 5 && k != 3 {
+            root.keyed = true;
+            fs.focus();
+        }
+        if k == 0 {
+            App.open-history(root.h.index);
+        } else if k == 1 {
+            App.reveal-history(root.h.index);
+        } else if k == 2 {
+            App.copy-history(root.h.index);
+        } else if k == 3 {
+            root.show-going(root.by-key);
+        } else if k == 4 {
+            if root.h.stop != "" { App.stop-history(root.h.index); } else if root.h.act == 1 { App.check-history(root.h.index); } else { App.resend-history(root.h.index); }
+        } else {
+            root.remove(root.by-key);
+        }
     }
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
-    ta := TouchArea {
-        enabled: root.h.can-open;
-        mouse-cursor: root.h.can-open ? pointer : default;
-        clicked => { App.open-history(root.h.index); }
+    // Over the rules above and below it too, so a picked-out line reads as one block, and
+    // within the column, as a Windows list's are: the line's contents sit inside it instead.
+    Rectangle {
+        y: -1px;
+        height: parent.height + 1px;
+        border-radius: Theme.radius-small;
+        // The line with the keyboard is the one picked out, by a click or by Tab.
+        background: Theme.touch ? (root.h.can-open && ta.pressed ? Theme.hover : transparent)
+            : fs.has-focus ? Theme.selected : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.quick; }
     }
+    ta := TouchArea {
+        // As in a Windows list: a click picks the line out, a double-click (or Return) opens it;
+        // a tap on a phone.
+        clicked => {
+            if Theme.touch {
+                if root.h.can-open { App.open-history(root.h.index); }
+            } else {
+                root.keyed = false;
+                fs.focus();
+            }
+        }
+        double-clicked => { if !Theme.touch { root.main(); } }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.open-menu(self.mouse-x, self.mouse-y + 2px, false);
+            }
+        }
+    }
+    // The line with the keyboard: Return opens what arrived, Delete takes it off the list.
+    fs := FocusScope {
+        enabled: !Theme.touch && !Modal.open;
+        focus-on-click: false;
+        // The list's one Tab stop: its current line.
+        focus-on-tab-navigation: App.tab-history == root.h.index;
+        // Back from its menu by the keyboard (or to the window), the ring stays.
+        focus-gained(r) => {
+            root.keyed = r == FocusReason.tab-navigation || ((r == FocusReason.programmatic || r == FocusReason.window-activation) && root.keyed);
+            App.tab-history = root.h.index;
+            App.list-focus = 2;
+            App.list-keyed = root.keyed;
+            root.focused(root.absolute-position.y, root.height);
+        }
+        // Gone to something else in the window: the list hasn't the keyboard any more.
+        focus-lost(r) => {
+            if r != FocusReason.window-activation && App.list-focus == 2 && App.tab-history == root.h.index {
+                App.list-focus = -1;
+            }
+            // To a request come in: back here once it's gone.
+            if App.requests.length > 0 { App.history-interrupted(root.h.index); }
+        }
+        key-pressed(e) => {
+            if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                root.open-menu(root.width - 264px, root.height - 6px, true);
+                return accept;
+            }
+            // Through the list, as in any Windows list.
+            if e.text == Key.DownArrow { App.list-keyed = true; App.step-history(root.h.index, 1); return accept; }
+            if e.text == Key.UpArrow { App.list-keyed = true; App.step-history(root.h.index, -1); return accept; }
+            if e.text == Key.Home { App.list-keyed = true; App.step-history(root.h.index, -2); return accept; }
+            if e.text == Key.End { App.list-keyed = true; App.step-history(root.h.index, 2); return accept; }
+
+            if e.text == Key.Return {
+                root.main();
+                return accept;
+            }
+            if e.text == Key.Delete && root.has[5] { root.remove(true); return accept; }
+            if e.modifiers.control && (e.text == "c" || e.text == "C") && root.h.can-copy { App.copy-history(root.h.index); return accept; }
+            // Typing a name's first letters goes to it, as in any Windows list.
+            if !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
+                App.list-keyed = true;
+                if App.find-history(root.h.index, e.text) { return accept; }
+            }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed && !Modal.open; y: -1px; height: parent.height + 1px; border-radius: Theme.radius-small; }
     HorizontalLayout {
-        padding-left: 2px;
-        spacing: 13px;
+        padding-left: root.pad-left;
+        padding-right: root.pad-right;
+        spacing: root.gap;
         Disc {
+            // Something under way from it: neither failed nor unsure, for now (its detail says
+            // what, marked as under way).
             icon: root.h.incoming ? Icons.arrow-down : Icons.arrow-up;
-            size: 36px;
-            ink: root.h.ok ? Theme.secondary : Theme.danger;
+            size: root.sign;
+            ink: root.h.ok || root.h.stop != "" ? Theme.secondary : root.h.unsure ? Theme.caution : Theme.danger;
             y: (parent.height - self.height) / 2;
         }
-        VerticalLayout {
+        words := VerticalLayout {
             alignment: center;
             spacing: 3px;
             horizontal-stretch: 1;
-            Text { text: root.h.title; color: Theme.text; font-size: 14px; font-weight: 500; overflow: elide; }
-            Text { text: root.h.peer + " · " + root.h.detail; color: root.h.ok ? Theme.secondary : Theme.danger; font-size: 12px; overflow: elide; }
+            Text {
+                text: root.h.title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 500;
+                wrap: root.narrow ? TextWrap.word-wrap : TextWrap.no-wrap;
+                overflow: elide;
+                max-height: root.narrow ? 2 * one-line.preferred-height : 1000px;
+            }
+            // Who it was with; on a computer, what went wrong (or isn't known) has a line of its
+            // own, so it isn't run together with the name and the time. Narrow, the time ends
+            // this line, where every line has it, rather than its own column.
+            Text {
+                text: root.narrow && root.who-fits ? root.who + " · " + root.h.when : root.who;
+                color: root.h.ok || root.h.stop != "" || !Theme.touch ? Theme.secondary : root.h.unsure ? Theme.caution : Theme.danger;
+                font-size: 12px;
+                wrap: Theme.touch || !root.narrow ? TextWrap.no-wrap : TextWrap.word-wrap;
+                overflow: elide;
+            }
+            if root.narrow && !root.who-fits: Text { text: root.h.when; color: Theme.secondary; font-size: 12px; }
+            if !root.h.ok && !Theme.touch: HorizontalLayout {
+                spacing: 5px;
+                if root.h.stop != "": Spinner { size: 13px; ink: Theme.text; y: 1px; }
+                Text {
+                    text: root.h.detail;
+                    color: root.h.stop != "" ? Theme.secondary : root.h.unsure ? Theme.caution : Theme.danger;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
         }
-        Text { text: root.h.when; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
-        // The same room on every line, so the times line up whether or not there's a folder to show.
-        if !Theme.touch: Rectangle {
-            width: 28px;
-            if root.h.can-open: IconButton { icon: Icons.folder; tip: "Show in folder"; clicked => { App.reveal-history(root.h.index); } }
+        if !root.narrow: Text { text: root.h.when; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+        if !Theme.touch: HorizontalLayout {
+            spacing: root.more-gap;
+            // As in Transfers: Open, or Check or Send again, in its room (see slot). The line has
+            // the keyboard, so it isn't a Tab stop of its own.
+            HorizontalLayout {
+                width: root.slot;
+                // Something under way from it: "Stop checking" or "Cancel", as its card in
+                // Transfers says.
+                Button {
+                    text: root.h.button;
+                    label: root.h.can-open ? "Open " + root.h.title : root.h.stop != "" ? root.h.stop + " " + root.h.title : root.h.busy ? root.h.title + ", " + root.h.detail : root.h.act == 1 ? "Check whether " + root.h.title + " arrived" : root.h.act == 3 ? "Try sending " + root.h.title + " again" : "Send " + root.h.title + " again";
+                    visible: root.has-button;
+                    enabled: root.h.can-open || root.h.stop != "" || !root.h.busy;
+                    min-width: root.slot;
+                    height: 30px;
+                    font-size: 12.5px;
+                    tab-stop: false;
+                    y: (parent.height - self.height) / 2;
+                    clicked => {
+                        if root.h.stop != "" && !root.h.can-open { App.stop-history(root.h.index); } else { root.main(); }
+                    }
+                }
+            }
+            IconButton {
+                icon: Icons.more;
+                tip: "More";
+                ink: Theme.secondary;
+                tab-stop: false;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.open-menu(root.width - 264px, root.height - 6px, false); }
+            }
+        }
+    }
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 256px;
+        close-policy: close-on-click-outside;
+        Panel {
+            border-radius: Theme.radius-menu;
+            menu: true;
+            FocusScope {
+                init => { self.focus(); }
+                // A request coming in goes over everything, and a menu left open would sit over
+                // it, still taking clicks: it closes, and once the request has gone the line gets
+                // the keyboard back. (Here, inside the menu, this is only while it's open.)
+                property <int> asks: App.requests.length;
+                changed asks => {
+                    if self.asks > 0 {
+                        App.history-interrupted(root.h.index);
+                        menu.close();
+                    }
+                }
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow { root.step(1); return accept; }
+                    if e.text == Key.UpArrow { root.step(-1); return accept; }
+                    if e.text == Key.Home { root.cursor = -1; root.step(1); return accept; }
+                    if e.text == Key.End { root.cursor = 6; root.step(-1); return accept; }
+                    if e.text == Key.Return || e.text == " " { root.pick(root.cursor); return accept; }
+                    // The keys its items show work here too.
+                    if e.text == Key.Delete && root.has[5] { root.pick(5); return accept; }
+                    if e.modifiers.control && (e.text == "c" || e.text == "C") && root.has[2] { root.pick(2); return accept; }
+                    if e.text == Key.Escape || e.text == Key.Tab {
+                        menu.close();
+                        fs.focus();
+                        return accept;
+                    }
+                    // A letter goes to the next item starting with it, and picks it if it's the only one,
+                    // as in a Windows menu.
+                    if !e.modifiers.control && !e.modifiers.alt {
+                        let k = App.menu-letter([root.has[0] ? "Open" : "", root.has[1] ? "Show in folder" : "", root.has[2] ? "Copy" : "", root.has[3] ? "Show in Transfers" : "", root.has[4] ? root.fix-text : "", root.has[5] ? "Remove from history" : ""], root.cursor, e.text);
+                        // Not one that stops what's under way: the letter only goes to it.
+                        if k == 1004 && root.h.stop != "" { root.cursor = 4; return accept; }
+                        if k >= 1000 { root.pick(k - 1000); return accept; }
+                        if k >= 0 { root.cursor = k; return accept; }
+                        if k == -1 { return accept; }
+                    }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 2px;
+                    if root.h.can-open: MenuItem { icon: Icons.open; text: "Open"; strong: true; current: root.cursor == 0; changed hovered => { if self.hovered { root.cursor = 0; } } clicked => { root.pick(0); } }
+                    if root.h.can-reveal: MenuItem { icon: Icons.folder; text: "Show in folder"; current: root.cursor == 1; changed hovered => { if self.hovered { root.cursor = 1; } } clicked => { root.pick(1); } }
+                    if root.h.can-copy: MenuItem { icon: Icons.copy; text: "Copy"; shortcut: "Ctrl+C"; current: root.cursor == 2; changed hovered => { if self.hovered { root.cursor = 2; } } clicked => { root.pick(2); } }
+                    if root.has[3]: MenuItem { icon: Icons.transfers; text: "Show in Transfers"; strong: !root.h.can-open; current: root.cursor == 3; changed hovered => { if self.hovered { root.cursor = 3; } } clicked => { root.pick(3); } }
+                    if root.h.stop != "": MenuItem { icon: Icons.stop; text: root.h.stop; current: root.cursor == 4; changed hovered => { if self.hovered { root.cursor = 4; } } clicked => { root.pick(4); } }
+                    if root.h.stop == "" && root.has[4]: MenuItem { icon: root.h.act == 2 ? Icons.send : Icons.retry; text: root.fix-text; strong: !root.h.can-open; current: root.cursor == 4; changed hovered => { if self.hovered { root.cursor = 4; } } clicked => { root.pick(4); } }
+                    if root.has[5] && (root.has[0] || root.has[1] || root.has[2] || root.has[4]): MenuSeparator { }
+                    if root.has[5]: MenuItem { icon: Icons.close; text: "Remove from history"; shortcut: "Del"; current: root.cursor == 5; changed hovered => { if self.hovered { root.cursor = 5; } } clicked => { root.pick(5); } }
+                }
+            }
         }
     }
 }
 
 export component HistoryPage inherits Rectangle {
+    // "Clear history" was pressed from the keyboard: the question has its ring, and the focus goes
+    // back after.
+    property <bool> ask-keyed;
+    // Under "Clear history", its right edge lined up with the button's.
+    ask := Confirm {
+        x: root.width - Theme.gutter - self.width;
+        y: 64px;
+        title: "Clear all history?";
+        text: "This removes the list of past transfers from this device. The files themselves aren't touched.";
+        action: "Clear history";
+        keyed: root.ask-keyed;
+        // Back to "Clear history", from the keyboard.
+        closed => { if root.ask-keyed { Modal.focus-back = 3; } }
+        confirmed => { App.clear-history(); }
+    }
     VerticalLayout {
         padding-left: Theme.gutter;
-        padding-right: Theme.gutter - 8px;
+        padding-right: Theme.gutter - 14px;
         padding-top: 22px;
         spacing: 0px;
         Header {
             title: "History";
             sub: Theme.touch && App.set-keep-history ? "" : App.set-keep-history ? "The last 200 transfers, kept only on this device." : "History is off. Turn it on in Settings.";
-            if App.history.length > 0: Button { text: Theme.touch ? "Clear" : "Clear history"; kind: 0; y: (parent.height - self.height) / 2; clicked => { App.clear-history(); } }
+            if App.history.length > 0: clear := Button {
+                text: Theme.touch ? "Clear" : "Clear history";
+                kind: 0;
+                opener: 3;
+                y: (parent.height - self.height) / 2;
+                clicked => {
+                    root.ask-keyed = self.key-focused;
+                    ask.show();
+                }
+            }
         }
         Rectangle { height: Theme.touch ? 14px : 18px; }
-        if App.history.length > 0: ScrollView {
+        if App.history.length > 0: sv := ScrollView {
+            bleed: 8px;
             VerticalLayout {
                 alignment: start;
-                padding-right: 8px;
+                padding-left: 8px;
+                padding-right: 14px;
                 padding-bottom: 16px + App.bottom-space;
                 spacing: 0px;
                 Divider { }
-                for h in App.history: HistoryLine { h: h; }
+                for h in App.history: HistoryLine {
+                    h: h;
+                    focused(y, ht) => {
+                        // Into view, from the keyboard.
+                        let top = sv.absolute-position.y;
+                        if y < top {
+                            sv.content-y = Math.min(0px, sv.content-y + (top - y));
+                        } else if y + ht > top + sv.visible-height {
+                            sv.content-y = Math.max(sv.visible-height - sv.content-height, sv.content-y - (y + ht - top - sv.visible-height));
+                        }
+                    }
+                }
             }
         }
         if App.history.length == 0: VerticalLayout {

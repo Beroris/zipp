@@ -8,41 +8,74 @@ export global Theme {
     in-out property <bool> touch: false;
     in-out property <bool> motion: true;
     in-out property <bool> high-contrast: false;
+    // Under a contrast theme, its own colours, from the system: the window and its text, the
+    // selection and its text, buttons and their text, and links.
+    in-out property <color> sys-window: #000000;
+    in-out property <color> sys-text: #ffffff;
+    in-out property <color> sys-highlight: #1aebff;
+    in-out property <color> sys-highlight-text: #000000;
+    in-out property <color> sys-button: #000000;
+    in-out property <color> sys-button-text: #ffffff;
+    in-out property <color> sys-link: #ffff00;
 
     // The icon's orange.
-    out property <color> accent: dark ? #f97316 : #ea580c;
-    out property <color> accent-text: dark ? #fdba74 : #c2410c;
-    out property <color> on-accent: #160c04;
+    // Under a contrast theme, the theme's selection colours.
+    out property <color> accent: high-contrast ? sys-highlight : dark ? #f97316 : #ea580c;
+    out property <color> accent-text: high-contrast ? sys-link : dark ? #fdba74 : #c2410c;
+    out property <color> on-accent: high-contrast ? sys-highlight-text : #160c04;
     out property <color> accent-soft: accent.with-alpha(dark ? 0.14 : 0.10);
     out property <color> accent-fill: accent.with-alpha(dark ? 0.30 : 0.22);
 
     // The window behind everything: the sidebar sits straight on it.
-    out property <color> background: dark ? #0c0c0c : #f3f3f3;
+    out property <color> background: high-contrast ? sys-window : dark ? #0c0c0c : #f3f3f3;
     // The page, a step up from the window.
-    out property <color> surface: dark ? #121212 : #fcfcfc;
+    out property <color> surface: high-contrast ? sys-window : dark ? #121212 : #fcfcfc;
     // Panels that float or sit in the page: sheets, menus, setting groups.
-    out property <color> card: dark ? #181818 : #ffffff;
+    out property <color> card: high-contrast ? sys-window : dark ? #181818 : #ffffff;
+    // The band along the bottom of a dialog that holds its answers, as Windows 11 draws one: a
+    // step down from the panel.
+    out property <color> footer: high-contrast ? sys-window : dark ? #121212 : #f3f3f3;
     // A card in a window of its own, over whatever is on the desktop: darker than a panel, so it
     // doesn't sit there as a grey slab.
-    out property <color> popup: dark ? #0f0f0f : #ffffff;
+    out property <color> popup: high-contrast ? sys-window : dark ? #0f0f0f : #ffffff;
     // One step deeper, for a sunken area inside a panel (the check code).
-    out property <color> well: dark ? #0e0e0e : #f4f4f4;
+    out property <color> well: high-contrast ? sys-window : dark ? #0e0e0e : #f4f4f4;
     // Icon tiles and other quiet fills.
-    out property <color> soft: dark ? #1d1d1d : #efefef;
-    out property <color> raised: dark ? #242424 : #e7e7e7;
-    out property <color> field: dark ? #0e0e0e : #ffffff;
-    out property <color> text: dark ? #ededed : #1a1a1a;
-    out property <color> secondary: dark ? #a3a3a3 : #5f5f5f;
-    out property <color> tertiary: dark ? #767676 : #8a8a8a;
-    // Hairlines: between rows, and the rim of anything that floats.
-    out property <color> divider: dark ? #ffffff0f : #0000000f;
-    out property <color> edge: dark ? #ffffff17 : #00000017;
-    out property <color> hover: dark ? #ffffff0d : #0000000a;
-    out property <color> pressed: dark ? #ffffff17 : #00000012;
-    // Selected things (the page in the sidebar, a segment): a little lighter than hover.
-    out property <color> selected: dark ? #ffffff12 : #0000000d;
+    out property <color> soft: high-contrast ? sys-button : dark ? #1d1d1d : #efefef;
+    out property <color> raised: high-contrast ? sys-button : dark ? #242424 : #e7e7e7;
+    out property <color> field: high-contrast ? sys-window : dark ? #0e0e0e : #ffffff;
+    out property <color> text: high-contrast ? sys-text : dark ? #ededed : #1a1a1a;
+    // Quieter text. Both stay at 4.5:1 or more on every surface, small text included; under a
+    // contrast theme all text is full strength.
+    out property <color> secondary: high-contrast ? text : dark ? #a3a3a3 : #5f5f5f;
+    out property <color> tertiary: high-contrast ? text : dark ? #858585 : #737373;
+    // Hairlines: between rows, and the rim of anything that floats. Under a contrast theme, lines
+    // that can be seen.
+    out property <color> divider: high-contrast ? text.with-alpha(0.45) : dark ? #ffffff0f : #0000000f;
+    out property <color> edge: high-contrast ? text : dark ? #ffffff17 : #00000017;
+    // The rim of a place to drop files: firmer than a hairline, so the whole of it reads as one
+    // place before anything is dragged.
+    out property <color> drop-edge: high-contrast ? text : dark ? #ffffff2e : #00000026;
+    // The firmer line that says "this is a control": under a text field and round a switch
+    // that's off, as Windows draws them. 3:1 or more against the panel.
+    // Keyboard focus: a ring in the text colour with a hairline of the background inside it.
+    out property <color> focus-outer: high-contrast ? sys-highlight : text;
+    out property <color> focus-inner: high-contrast ? sys-window : dark ? #000000cc : #ffffffe6;
+    out property <color> control-line: high-contrast ? text : dark ? #ffffff73 : #00000073;
+    out property <color> hover: high-contrast ? sys-highlight.with-alpha(0.25) : dark ? #ffffff0d : #0000000a;
+    out property <color> pressed: high-contrast ? sys-highlight.with-alpha(0.4) : dark ? #ffffff17 : #00000012;
+    // Selected things (the page in the sidebar, the line picked out in a list): firmer than hover
+    // and pressing, so which it is reads at a glance without an accent mark beside it.
+    out property <color> selected: high-contrast ? sys-highlight.with-alpha(0.35) : dark ? #ffffff1a : #00000014;
     // An outlined button at rest.
-    out property <color> control: dark ? #ffffff08 : #ffffff;
+    out property <color> control: high-contrast ? sys-button : dark ? #ffffff08 : #ffffff;
+    // Words on it: under a contrast theme, the theme's button text, made for its button colour.
+    out property <color> control-text: high-contrast ? sys-button-text : text;
+    // Quieter words and marks on it.
+    out property <color> control-secondary: high-contrast ? sys-button-text : secondary;
+    // Not known either way (a send that may have arrived): a gold, well clear of the orange
+    // accent so it never reads as one, dark enough to read as text.
+    out property <color> caution: high-contrast ? sys-text : dark ? #e3b341 : #7f5c00;
     // The main action: the icon's orange.
     out property <color> primary: accent;
     out property <color> on-primary: on-accent;
@@ -50,13 +83,20 @@ export global Theme {
     out property <color> track: dark ? #ffffff14 : #00000012;
     out property <color> fill: accent;
     out property <color> knob: #ffffff;
-    out property <color> danger: dark ? #f87171 : #c62828;
-    out property <color> warning: dark ? #f5b042 : #b86e05;
-    out property <color> good: dark ? #4ade80 : #16a34a;
-    out property <color> scrim: dark ? #00000099 : #00000040;
+    out property <color> danger: high-contrast ? sys-text : dark ? #f87171 : #c62828;
+    // Warning signs: the same gold as caution (a mark, not text, so a little lighter on light).
+    out property <color> warning: high-contrast ? sys-text : dark ? #e3b341 : #9c7200;
+    out property <color> good: high-contrast ? sys-text : dark ? #4ade80 : #16a34a;
+    out property <color> scrim: high-contrast ? sys-window.with-alpha(0.7) : dark ? #00000099 : #00000040;
     out property <color> shadow: dark ? #00000080 : #0000001f;
     out property <length> shadow-blur: dark ? 28px : 24px;
     out property <length> shadow-y: dark ? 10px : 8px;
+    // Menus: a firmer rim, and a darker shadow spread wide, as a Windows 11 flyout has, so one
+    // reads apart from the rows under it.
+    out property <color> menu-edge: high-contrast ? text : dark ? #ffffff24 : #00000029;
+    out property <color> menu-shadow: dark ? #0000008c : #0000002e;
+    out property <length> menu-shadow-blur: 24px;
+    out property <length> menu-shadow-y: 8px;
 
     out property <duration> quick: motion ? 110ms : 0ms;
     out property <duration> calm: motion ? 220ms : 0ms;
@@ -64,7 +104,7 @@ export global Theme {
     // Type scale. Geist's line boxes run a little tall, so stacked labels sit 2px tighter.
     out property <length> body: touch ? 15px : 13px;
     out property <length> small: touch ? 13px : 12px;
-    out property <length> tiny: 11px;
+    out property <length> tiny: 12px;
     out property <length> heading: touch ? 17px : 15px;
     // A page's name, at the top of the page.
     out property <length> title: touch ? 28px : 20px;
@@ -72,13 +112,16 @@ export global Theme {
     out property <length> figure: 22px;
 
     // Panels, and the smaller rounding inside them. Small radii stay smooth under the software
-    // renderer, where a large round edge shows its steps.
-    out property <length> radius: touch ? 18px : 12px;
+    // renderer, where a large round edge shows its steps. On a computer, Windows 11's own: 8px
+    // for dialogs, flyouts and the page, as round as the window's corners.
+    out property <length> radius: touch ? 18px : 8px;
     // Menus and other small floating panels.
-    out property <length> radius-menu: touch ? 16px : 10px;
+    out property <length> radius-menu: touch ? 16px : 8px;
+    // A box inside a dialog: rounder than a button, less than what it's in.
+    out property <length> radius-inner: touch ? 22px : 6px;
     out property <length> radius-small: touch ? 12px : 8px;
-    // Buttons and fields.
-    out property <length> radius-control: touch ? 12px : 7px;
+    // Buttons and fields: Windows 11's 4px on a computer.
+    out property <length> radius-control: touch ? 12px : 4px;
     // The height of buttons and text fields.
     out property <length> row: touch ? 40px : 30px;
     // The room either side of a page.
@@ -93,12 +136,43 @@ export global Theme {
 // ones in it) take the keyboard, so Tab and Shift+Tab stay in it instead of reaching the page.
 export global Modal {
     in-out property <bool> open;
+    // The button that opened it from the keyboard (its `opener` number, 0 for none), to have
+    // the focus back when it closes; and that button, told to take it.
+    in-out property <int> return-to;
+    in-out property <int> focus-back;
     // Whether a page in the sidebar has the focus: changing page keeps it there.
     in-out property <bool> on-nav;
+    // Where the last control to take the keyboard is (in the window), and a count that moves on
+    // each time, so a scrolling page can bring it into view.
+    out property <length> keyed-y;
+    out property <length> keyed-h;
+    out property <int> keyed;
+    public function keyed-at(y: length, h: length) {
+        self.keyed-y = y;
+        self.keyed-h = h;
+        self.keyed += 1;
+    }
+    // What a control that shows only its icon is, while it has the keyboard ("" for none), and
+    // where: its left edge, and the top of the tip under it (or the bottom of one over it).
+    in-out property <string> tip;
+    in-out property <length> tip-x;
+    in-out property <length> tip-y;
+    in-out property <bool> tip-above;
+    // Beside it instead (the folded sidebar's), centred on `tip-y`.
+    in-out property <bool> tip-beside;
+    // Counts each tip asked for afresh, which then shows for a few seconds. Its words changing
+    // (a count going down) don't bring back one put away.
+    in-out property <int> tip-turn;
+    // What should come into view with it is bigger: the whole settings line it's on, say.
+    public function widen(y: length, h: length) {
+        self.keyed-y = y;
+        self.keyed-h = h;
+    }
 }
 
 // Line icons on a 24-unit grid: round ends and joins, softly rounded corners, drawn at 16px with
-// a 2-unit line (about 1.35px), heavy enough to stay smooth on a 100% display. Original shapes.
+// a 1.5px line (Icon's weight). On a 100% display the renderer moves their points onto the pixel
+// grid, so each line has one solid pixel. Original shapes.
 export global Icons {
     // The pages.
     out property <string> send: "M12 14.5V4 M7.5 8.5L12 4l4.5 4.5 M4.5 13.5v4.5a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4.5";
@@ -115,6 +189,8 @@ export global Icons {
     out property <string> file: "M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8z M14 3.5V8h4.5";
     out property <string> folder: "M3.5 7a2 2 0 0 1 2-2h3.8l2.2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z";
     out property <string> clipboard: "M9 4.5H7.5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-12a2 2 0 0 0-2-2H15 M10 3h4a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z";
+    // Two sheets, one over the other: copy (the clipboard is for pasting what was copied elsewhere).
+    out property <string> copy: "M9.5 8.5h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z M15.5 8.5v-3a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2";
     out property <string> link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1";
     out property <string> image: "M6 4.5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z M4 15.5l4.5-4.5 4 4 2.5-2.5 5 5 M15 8.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
     out property <string> video: "M5.5 6.5h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M15.5 10.5l5-3v9l-5-3";
@@ -126,6 +202,8 @@ export global Icons {
     out property <string> chevron-left: "M14.5 6.5L9 12l5.5 5.5";
     out property <string> chevron-down: "M6.5 9.5l5.5 5.5 5.5-5.5";
     out property <string> close: "M6.5 6.5l11 11 M17.5 6.5l-11 11";
+    // Stopping something under way, not taking a line away (that's the cross).
+    out property <string> stop: "M3.75 12a8.25 8.25 0 1 0 16.5 0a8.25 8.25 0 1 0 -16.5 0z M9.75 9.75h4.5v4.5h-4.5z";
     out property <string> check: "M5.5 12.5l4.2 4.2 8.8-9.4";
     out property <string> plus: "M12 5v14 M5 12h14";
     out property <string> more: "M5.5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2 M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2 M18.5 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2";
@@ -138,9 +216,13 @@ export global Icons {
     // Trust, codes and the network.
     out property <string> shield: "M12 3.5l7.5 2.8v5.4c0 4.6-3.2 7.6-7.5 8.8c-4.3-1.2-7.5-4.2-7.5-8.8V6.3z";
     out property <string> shield-check: "M12 3.5l7.5 2.8v5.4c0 4.6-3.2 7.6-7.5 8.8c-4.3-1.2-7.5-4.2-7.5-8.8V6.3z M8.8 12l2.2 2.2 4.2-4.4";
+    // Receiving is off: a circle struck through.
+    out property <string> blocked: "M3.75 12a8.25 8.25 0 1 0 16.5 0a8.25 8.25 0 1 0 -16.5 0z M6.2 6.2l11.6 11.6";
     out property <string> qr: "M5 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M15 4h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M5 14h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z M14 14h2.5v2.5H14z M17.5 17.5H20V20h-2.5z M14.6 19.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2 M19.4 13.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
     out property <string> scan: "M4 9V6a2 2 0 0 1 2-2h3 M15 4h3a2 2 0 0 1 2 2v3 M20 15v3a2 2 0 0 1-2 2h-3 M9 20H6a2 2 0 0 1-2-2v-3 M7.5 12h9";
     out property <string> wifi: "M3.5 9.5a12 12 0 0 1 17 0 M6.5 12.8a7.7 7.7 0 0 1 11 0 M9.5 16a3.4 3.4 0 0 1 5 0 M12 18.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
+    // The same, struck through: no network.
+    out property <string> wifi-off: "M3.5 9.5a12 12 0 0 1 17 0 M6.5 12.8a7.7 7.7 0 0 1 11 0 M9.5 16a3.4 3.4 0 0 1 5 0 M12 18.4a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2 M4.5 4.5l15 15";
     out property <string> info: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17 M12 11v5.5 M12 7.2a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
     out property <string> warning: "M10.3 4.9a2 2 0 0 1 3.4 0l7 12.1a2 2 0 0 1-1.7 3H5a2 2 0 0 1-1.7-3z M12 10v4 M12 16.6a.6.6 0 1 0 0 1.2a.6.6 0 1 0 0-1.2";
     out property <string> eye: "M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5";

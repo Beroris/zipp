@@ -1,25 +1,28 @@
 // Zipp codes: this device's QR codes (to add a device, to receive once, or a link to share), and
 // the sheet that asks before using a code read off another device.
 
-import { Theme, Icons } from "theme.slint";
+import { Theme, Icons, Modal } from "theme.slint";
 import { App } from "state.slint";
-import { Icon, Button, Panel, Caps, Disc, Meter, Segmented } from "widgets.slint";
+import { Icon, Button, Panel, Caps, Disc, Meter, Segmented, Footer, MenuItem, FocusRing } from "widgets.slint";
 import { Kinds } from "send.slint";
 
 // A QR code is always dark on white, whatever the theme, so any camera reads it.
+// Until the code is made, a quiet tile in the sheet's own colours stands in for it.
 component QrTile inherits Rectangle {
     in property <image> source;
     in property <length> size: Theme.touch ? 236px : 196px;
+    property <bool> ready: root.source.width > 0;
     width: size;
     height: size;
-    border-radius: Theme.touch ? 24px : 18px;
-    background: #ffffff;
+    border-radius: Theme.touch ? 24px : 10px;
+    background: ready ? #ffffff : Theme.well;
     // A hairline, so the white tile keeps its shape on a white sheet.
     border-width: 1px;
-    border-color: Theme.edge;
+    border-color: ready ? Theme.edge : Theme.divider;
     accessible-role: image;
-    accessible-label: "QR code";
-    Image {
+    accessible-label: ready ? "QR code" : "Making a code";
+    if !ready: Icon { d: Icons.qr; size: 28px; color: Theme.tertiary; }
+    if ready: Image {
         x: 14px;
         y: 14px;
         width: parent.width - 28px;
@@ -28,7 +31,7 @@ component QrTile inherits Rectangle {
         image-rendering: pixelated;
     }
     // Zipp's mark in the middle; the code's error correction reads straight through it.
-    Rectangle {
+    if ready: Rectangle {
         width: root.size * 0.19;
         height: self.width;
         border-radius: self.width * 0.28;
@@ -38,7 +41,7 @@ component QrTile inherits Rectangle {
             height: self.width;
             border-radius: self.width * 0.26;
             background: #121214;
-            Icon { d: Icons.send; size: parent.width * 0.56; color: #ffffff; weight: 1.8px; }
+            Icon { d: Icons.send; size: parent.width * 0.56; color: #ffffff; weight: 1.35px; }
         }
     }
 }
@@ -47,20 +50,58 @@ component Centred inherits HorizontalLayout {
     alignment: center;
 }
 
+// How long a code has left, over a line running down. On a computer, with the reminder to keep it
+// open, which closing it withdraws: one quiet line, after what to do with it.
+component CodeTimer inherits VerticalLayout {
+    spacing: 4px;
+    Text { text: App.code-left == "" ? "Making a code…" : !Theme.touch ? App.code-left + " · keep this open" : App.code-left; color: Theme.secondary; font-size: Theme.small; horizontal-alignment: center; }
+    Centred { Meter { width: 150px; value: App.code-fraction; stitch: false; } }
+}
+
 // The QR code of one of this device's codes, its countdown and what it does.
 component CodeView inherits VerticalLayout {
     in property <length> qr: Theme.touch ? 236px : 196px;
+    // A short window: how to use it in one line, so the code itself can stay big.
+    in property <bool> short;
     spacing: 14px;
     Centred { QrTile { source: App.code-image; size: root.qr; } }
-    VerticalLayout {
-        spacing: 4px;
-        Text { text: App.code-left != "" ? App.code-left : "Making a code…"; color: Theme.secondary; font-size: Theme.small; horizontal-alignment: center; }
-        Centred { Meter { width: 150px; value: App.code-fraction; stitch: false; } }
+    if Theme.touch: CodeTimer { }
+    // On a computer, how to use it, straight under the code (what it does is said under the
+    // tabs): on the device it was opened for, or the two ways, one line each; then the time left.
+    if !Theme.touch && App.code-tab == 0 && App.code-for != "": Text {
+        text: "On " + App.code-for + ", choose Add device and scan or paste this code.";
+        color: Theme.text;
+        font-size: Theme.small;
+        horizontal-alignment: center;
+        wrap: word-wrap;
     }
-    Text {
+    if !Theme.touch && root.short && (App.code-tab != 0 || App.code-for == ""): Text {
+        text: "Scan it in Zipp, or paste it into Add device.";
+        color: Theme.text;
+        font-size: Theme.small;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    if !Theme.touch && !root.short && (App.code-tab != 0 || App.code-for == ""): Centred {
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                Icon { d: Icons.phone; size: 15px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+                Text { text: "On a phone, scan it in Zipp."; color: Theme.text; font-size: Theme.small; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Icon { d: Icons.laptop; size: 15px; color: Theme.secondary; y: (parent.height - self.height) / 2; }
+                Text { text: "On a computer, paste it into Add device."; color: Theme.text; font-size: Theme.small; vertical-alignment: center; }
+            }
+        }
+    }
+    if !Theme.touch: CodeTimer { }
+    if Theme.touch: Text {
         text: App.code-tab == 0
-            ? (Theme.touch ? "Scan it from your other device, in Zipp. Each becomes one of the other's own: they send without asking, both ways." : "Scan it with Zipp on your phone, and both devices send to each other without asking. On another computer, paste the code into Add device.")
-            : "Whoever scans this can send you one transfer, taken without asking, even if you only receive from your own devices. They don't become one of yours.";
+            ? "Scan it from your other device, in Zipp. Each becomes one of the other's own: they send without asking, both ways."
+            : "Whoever scans this can send you one transfer without asking, even if you only receive from your devices. They don't join your devices.";
         color: Theme.secondary;
         font-size: Theme.small;
         horizontal-alignment: center;
@@ -68,35 +109,242 @@ component CodeView inherits VerticalLayout {
     }
 }
 
+// Receiving from nobody: no receive-once code, and why.
+component BlockedView inherits VerticalLayout {
+    spacing: 0px;
+    padding-top: 10px;
+    padding-bottom: 6px;
+    Centred { Disc { icon: Icons.tray-down; size: 56px; on-panel: true; } }
+    Rectangle { height: 14px; }
+    Text { text: "Receiving is off"; color: Theme.text; font-size: Theme.heading; font-weight: 500; horizontal-alignment: center; }
+    Rectangle { height: 6px; }
+    Text {
+        text: "Receive from is set to Nobody, so a code would let nothing in.";
+        color: Theme.secondary;
+        font-size: Theme.small;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+// Off every network: a code would say nowhere to find this device, so there isn't one until
+// there's a network again, when it comes by itself.
+component OfflineView inherits VerticalLayout {
+    spacing: 0px;
+    padding-top: 10px;
+    padding-bottom: 6px;
+    Centred { Disc { icon: Icons.wifi-off; size: 56px; on-panel: true; } }
+    Rectangle { height: 14px; }
+    Text { text: "Not on a network"; color: Theme.text; font-size: Theme.heading; font-weight: 500; horizontal-alignment: center; }
+    Rectangle { height: 6px; }
+    Text {
+        text: "Connect this device to a network to make a code. It appears here once it's connected.";
+        color: Theme.secondary;
+        font-size: Theme.small;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+// The networks a shared link can be opened on, as a short menu with the keyboard while it's
+// open: the arrow keys, Home and End move, Return picks, Escape (or Tab) closes it.
+component NetworkChoices inherits FocusScope {
+    in property <bool> by-key;
+    callback picked();
+    callback dismissed();
+    property <int> n: App.share-networks.length;
+    property <int> cursor: root.by-key ? App.share-network : -1;
+    // The list changed while it's open (a VPN went off): the line picked out may be another
+    // network now, so none is, and Return can't pick one by mistake.
+    property <int> turn: App.share-networks-turn;
+    changed turn => { root.cursor = -1; }
+    function choose(i: int) {
+        App.share-network-picked(App.share-networks[i]);
+        root.picked();
+    }
+    init => { self.focus(); }
+    key-pressed(e) => {
+        if e.text == Key.DownArrow { root.cursor = root.cursor < 0 ? 0 : Math.mod(root.cursor + 1, root.n); return accept; }
+        if e.text == Key.UpArrow { root.cursor = root.cursor < 0 ? root.n - 1 : Math.mod(root.cursor + root.n - 1, root.n); return accept; }
+        if e.text == Key.Home { root.cursor = 0; return accept; }
+        if e.text == Key.End { root.cursor = root.n - 1; return accept; }
+        if e.text == Key.Return || e.text == " " {
+            if root.cursor >= 0 { root.choose(root.cursor); }
+            return accept;
+        }
+        if e.text == Key.Escape || e.text == Key.Tab { root.dismissed(); return accept; }
+        // A letter goes to the network starting with it, as in a Windows menu.
+        if !e.modifiers.control && !e.modifiers.alt {
+            let k = App.menu-letter(App.share-networks, root.cursor, e.text);
+            if k >= 1000 { root.choose(k - 1000); return accept; }
+            if k >= 0 { root.cursor = k; return accept; }
+            if k == -1 { return accept; }
+        }
+        reject
+    }
+    VerticalLayout {
+        padding: 6px;
+        spacing: 2px;
+        for name[i] in App.share-networks: MenuItem {
+            modal: true;
+            text: name;
+            choice: true;
+            chosen: App.share-network == i;
+            current: root.cursor == i;
+            changed hovered => { if self.hovered { root.cursor = i; } }
+            clicked => { root.choose(i); }
+        }
+    }
+}
+
+// Which network the link is on, when there's more than one, and a way to pick another: the
+// first may be a VPN's, which the other device isn't on.
+component NetworkPick inherits Rectangle {
+    property <bool> keyed;
+    property <bool> by-key;
+    property <bool> takes-keys: !Modal.open || App.requests.length == 0;
+    height: 30px;
+    // As wide as the field above it, its arrow at the end, as a drop-down under a field is.
+    horizontal-stretch: 1;
+    // Drawn as the device lines' Send menus are: a control, so it reads as one.
+    border-radius: Theme.radius-control;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : Theme.control;
+    border-width: 1px;
+    border-color: Theme.edge;
+    accessible-role: combobox;
+    accessible-label: "Network the link is on";
+    accessible-value: App.share-networks[App.share-network];
+    accessible-action-default => { if root.takes-keys { root.by-key = true; menu.show(); } }
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        Text { text: "On " + App.share-networks[App.share-network]; color: ta.has-hover || ta.pressed ? Theme.text : Theme.control-text; font-size: Theme.small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        Icon { d: Icons.chevron-down; size: 13px; color: Theme.control-secondary; y: (parent.height - self.height) / 2; }
+    }
+    ta := TouchArea {
+        enabled: root.takes-keys;
+        clicked => { root.by-key = false; menu.show(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: root.takes-keys;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation || ((r == FocusReason.programmatic || r == FocusReason.window-activation) && root.keyed); }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " || e.text == Key.DownArrow {
+                root.by-key = true;
+                menu.show();
+                return accept;
+            }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed && root.takes-keys; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    // Under it, from its left edge, as a drop-down list opens.
+    menu := PopupWindow {
+        // A request coming in goes over everything, and a menu left open would sit over it, still
+        // taking clicks: it closes.
+        property <int> asks: App.requests.length;
+        changed asks => { if self.asks > 0 { menu.close(); } }
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        close-policy: close-on-click-outside;
+        Panel {
+            border-radius: Theme.radius-menu;
+            menu: true;
+            NetworkChoices {
+                by-key: root.by-key;
+                picked => {
+                    menu.close();
+                    if root.by-key { fs.focus(); }
+                }
+                dismissed => {
+                    menu.close();
+                    fs.focus();
+                }
+            }
+        }
+    }
+}
+
 // What's shared as a link, or how to start.
 component ShareView inherits VerticalLayout {
     in property <length> qr: Theme.touch ? 236px : 196px;
-    spacing: 14px;
-    if App.sharing: VerticalLayout {
-        spacing: 14px;
+    // A short window: the gaps close up, as on the code tabs.
+    in property <bool> short;
+    spacing: root.short ? 10px : 14px;
+    // No network: the link can't be opened, so it isn't offered until there is one again.
+    if App.sharing && App.share-offline: VerticalLayout {
+        spacing: 0px;
+        padding-top: 10px;
+        padding-bottom: 6px;
+        Centred { Disc { icon: Icons.wifi-off; size: 56px; on-panel: true; } }
+        Rectangle { height: 14px; }
+        Text { text: App.share-title; color: Theme.text; font-size: Theme.heading; font-weight: 500; horizontal-alignment: center; overflow: elide; }
+        Rectangle { height: 6px; }
+        Text {
+            text: "This device isn't on a network now, so the link can't be opened. It comes back here when the network does.";
+            color: Theme.secondary;
+            font-size: Theme.small;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    if App.sharing && !App.share-offline: VerticalLayout {
+        spacing: root.short ? 10px : 14px;
         Centred { QrTile { source: App.share-image; size: root.qr; } }
-        VerticalLayout {
+        // What's shared and how it's going; in a short window on one line, so the code has the
+        // room.
+        if !root.short: VerticalLayout {
             spacing: 2px;
             Text { text: App.share-title; color: Theme.text; font-size: Theme.body; font-weight: 500; horizontal-alignment: center; overflow: elide; }
             Text { text: App.share-detail; color: Theme.secondary; font-size: Theme.small; horizontal-alignment: center; }
         }
-        Rectangle {
-            height: Theme.touch ? 46px : 40px;
-            border-radius: self.height / 2;
-            background: Theme.well;
-            border-width: 1px;
-            border-color: Theme.divider;
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 4px;
-                spacing: 8px;
-                Text { text: App.share-url; color: Theme.text; font-size: Theme.small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                Button { modal: App.requests.length == 0; text: "Copy"; kind: 3; y: (parent.height - self.height) / 2; clicked => { App.copy-share(); } }
+        if root.short: HorizontalLayout {
+            alignment: center;
+            spacing: 0px;
+            Text { text: App.share-title; color: Theme.text; font-size: Theme.body; font-weight: 500; overflow: elide; horizontal-stretch: 1; max-width: self.preferred-width; }
+            Text { text: " · " + App.share-detail; color: Theme.secondary; font-size: Theme.small; vertical-alignment: center; horizontal-stretch: 0; }
+        }
+        // The link and the network it works on, together: the link in a field, as Windows shows
+        // text to copy, and its network just under it. On a computer copying it is the step, the
+        // first button along the bottom, as Copy code is; on a phone its button is inside the end.
+        VerticalLayout {
+            spacing: 6px;
+            Rectangle {
+                height: Theme.touch ? 46px : 40px;
+                border-radius: Theme.touch ? self.height / 2 : Theme.radius-control + 2px;
+                background: Theme.well;
+                border-width: 1px;
+                border-color: Theme.divider;
+                HorizontalLayout {
+                    padding-left: Theme.touch ? 16px : 12px;
+                    padding-right: Theme.touch ? 5px : 12px;
+                    spacing: 8px;
+                    Text { text: App.share-url; color: Theme.text; font-size: Theme.small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    // How copying went, said on the button for a moment, not in a message over the
+                    // dialog. As wide either way.
+                    if Theme.touch: Button { modal: App.requests.length == 0; text: App.copy-said != "" ? App.copy-said : "Copy link"; icon: App.copy-said == "" ? Icons.copy : App.copy-said == "Copied" ? Icons.check : Icons.warning; kind: 1; min-width: copy-widest.preferred-width + 44px; height: 30px; y: (parent.height - self.height) / 2; clicked => { App.copy-share(); } }
+                }
+                copy-widest := Text { text: "Couldn't copy"; font-size: 13px; font-weight: 500; visible: false; accessible-role: none; }
+            }
+            // With more than one, a way to pick another (the first may be a VPN's).
+            if App.share-networks.length > 1: NetworkPick { }
+            if App.share-networks.length == 1: Text {
+                text: "On " + App.share-networks[0];
+                color: Theme.secondary;
+                font-size: Theme.small;
+                horizontal-alignment: center;
+                overflow: elide;
             }
         }
-        Text {
-            text: "Anyone on this Wi-Fi with the link can download these in their browser, no app needed. It stops when you close this.";
-            color: Theme.secondary;
+        // On a computer it's said under the tabs, where the other tabs say what theirs do. What
+        // happened to the link (the network changed, say) is said in its place.
+        if Theme.touch: Text {
+            text: App.share-problem != "" ? App.share-problem : "Opens in any browser on this network, until you stop sharing.";
+            color: App.share-problem != "" ? Theme.text : Theme.secondary;
             font-size: Theme.small;
             horizontal-alignment: center;
             wrap: word-wrap;
@@ -111,20 +359,43 @@ component ShareView inherits VerticalLayout {
         Text { text: "For someone without Zipp"; color: Theme.text; font-size: Theme.heading; font-weight: 500; horizontal-alignment: center; }
         Rectangle { height: 6px; }
         Text {
-            text: "Their phone's browser downloads the files straight from this device, over this Wi-Fi. Nothing goes through the internet.";
+            text: "Their phone's browser downloads the files straight from this device, over your network. Nothing goes through the internet.";
             color: Theme.secondary;
             font-size: Theme.small;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
         Rectangle { height: 18px; }
+        // While what was picked is looked through, the button says so and waits. After a try
+        // that didn't work: Try again with the same files, or others.
         Centred {
-            Button { modal: App.requests.length == 0;
-                text: App.staged-count > 0 && !App.staged-link ? "Share " + App.staged-title : "Choose files";
-                kind: 1;
-                height: Theme.touch ? 46px : 36px;
-                clicked => { if App.staged-count > 0 && !App.staged-link { App.share-staged(); } else { App.share-pick(); } }
+            HorizontalLayout {
+                spacing: 8px;
+                if App.share-retry && !App.share-preparing: Button { modal: App.requests.length == 0;
+                    text: "Try again";
+                    kind: 1;
+                    height: Theme.touch ? 46px : 36px;
+                    clicked => { App.share-again(); }
+                }
+                Button { modal: App.requests.length == 0;
+                    text: App.share-preparing ? "Getting the link ready…" : !App.share-retry && App.staged-count > 0 && !App.staged-link ? "Share " + App.staged-title : "Choose files…";
+                    kind: App.share-retry && !App.share-preparing ? 0 : 1;
+                    enabled: !App.share-preparing;
+                    height: Theme.touch ? 46px : 36px;
+                    clicked => { if !App.share-retry && App.staged-count > 0 && !App.staged-link { App.share-staged(); } else { App.share-pick(); } }
+                }
             }
+        }
+        // Why the last try didn't work, here rather than in a message behind the dialog.
+        if App.share-problem != "": HorizontalLayout {
+            padding-top: 12px;
+            spacing: 6px;
+            alignment: center;
+            accessible-role: text;
+            accessible-label: App.share-problem;
+            accessible-live-region: polite;
+            Icon { d: Icons.warning; size: 14px; color: Theme.warning; y: 1px; }
+            Text { text: App.share-problem; color: Theme.text; font-size: Theme.small; wrap: word-wrap; accessible-role: none; }
         }
     }
 }
@@ -133,10 +404,63 @@ component ShareView inherits VerticalLayout {
 export component CodeSheet inherits Panel {
     // How big the QR code is: smaller in a short window, so the buttons under it still show.
     in property <length> qr: Theme.touch ? 236px : 196px;
-    border-radius: Theme.touch ? 38px : 24px;
+    // A short window: the gaps close up too.
+    in property <bool> short;
+    // Receive once, while receiving is off: there's no code to show.
+    property <bool> blocked: App.code-tab == 1 && App.code-blocked;
+    // A code tab off every network: no code either, and why.
+    property <bool> offline: App.code-tab != 2 && !root.blocked && App.code-offline;
+    // The buttons along the bottom, all the same width.
+    property <int> buttons: root.blocked ? 2 : root.offline || (!App.sharing && App.code-tab == 2) ? 1 : Theme.touch ? 2 : 3;
+    // What the tab picked does, said under the tabs.
+    property <bool> said: !root.blocked && !root.offline && (App.code-tab != 2 || (App.sharing && !App.share-offline));
+    // On a computer every tab is at least as tall as a code's, so the sheet keeps its height and
+    // its buttons stay put as the tabs change (receiving off, say, or nothing shared yet).
+    property <length> body: Theme.touch ? 0px : ghost.preferred-height + (root.said ? 0px : said-ghost.preferred-height + 10px);
+    ghost := CodeView { qr: root.qr; short: root.short; width: root.width - 40px; visible: false; accessible-role: none; }
+    said-ghost := Text { text: "One transfer, without asking."; font-size: Theme.small; visible: false; accessible-role: none; }
+    // One alone (Close) is as wide as one of three, at the right, as Windows puts it.
+    property <int> slots: root.buttons == 1 && !Theme.touch ? 3 : root.buttons;
+    property <length> each: (root.width - 40px - (root.slots - 1) * 10px) / root.slots;
+    // The link's code: smaller than a code's, since the link and its network go under it, and
+    // smaller again in a short window, so the buttons stay in it.
+    property <length> share-qr: max(88px, root.qr - 40px);
+    border-radius: Theme.touch ? 38px : Theme.radius;
     height: lay.preferred-height;
+    // How copying went, read out as it happens: the button only says it for a moment.
+    Rectangle {
+        width: 0px;
+        height: 0px;
+        accessible-role: text;
+        accessible-label: App.copy-said != "" ? App.copy-spoken : "";
+        accessible-live-region: polite;
+    }
+    // The sheet less its QR code, as last laid out: on the tab showing, so the code can be sized
+    // to fit, and on the code tabs, where its place on the screen is worked out from. Taken after
+    // each layout rather than bound to it, which would go round in a loop through the code's size.
+    out property <length> tab-rest: Theme.touch ? 0px : 336px;
+    // Kept for the full and the short layout apart, so a window resized while another tab is
+    // showing still puts the sheet where the code tabs would.
+    property <length> code-rest-full: Theme.touch ? 0px : 336px;
+    property <length> code-rest-short: Theme.touch ? 0px : 306px;
+    out property <length> code-rest: root.short ? root.code-rest-short : root.code-rest-full;
+    function measure() {
+        root.tab-rest = root.height - (App.code-tab == 2 ? root.share-qr + 40px : root.qr);
+        if App.code-tab != 2 && !root.blocked && !root.offline {
+            if root.short {
+                root.code-rest-short = root.tab-rest;
+            } else {
+                root.code-rest-full = root.tab-rest;
+            }
+        }
+    }
+    init => { root.measure(); }
+    changed height => { root.measure(); }
     accessible-role: groupbox;
-    accessible-label: "Show a code";
+    // Its title: a code, or on the last tab, a link (the one shared, or one to share), so it is
+    // recognised opened from the menu of Zipp's icon or a notification about the link.
+    property <string> title: App.code-tab != 2 ? "Show a code" : App.sharing ? "Shared link" : "Share a link";
+    accessible-label: root.title;
     TouchArea {}
     // Takes the focus when the sheet opens, and again when a request on top of it goes, so no
     // key reaches the button that opened it; Tab goes on into the sheet, Escape up to the window.
@@ -149,53 +473,130 @@ export component CodeSheet inherits Panel {
     }
     Timer {
         interval: 1s;
-        running: App.code-open && App.code-tab != 2;
+        running: App.code-open && App.code-tab != 2 && !root.blocked && !root.offline;
         triggered => { App.code-tick(); }
     }
     lay := VerticalLayout {
-        padding-left: 20px;
-        padding-right: 20px;
-        padding-top: 20px;
-        padding-bottom: 20px;
-        spacing: 18px;
-        if !Theme.touch: Text { text: "Show a code"; color: Theme.text; font-size: Theme.heading + 1px; font-weight: 500; }
-        Centred {
-            Segmented { modal: App.requests.length == 0;
-                label: "What the code is for";
-                options: ["Add a device", "Receive once", "Share a link"];
-                selected: App.code-tab;
-                changed(i) => { App.code-tab-changed(i); }
+        // Inside the panel's 1px rim, so the band along the bottom meets it.
+        padding: 1px;
+        spacing: 0px;
+        VerticalLayout {
+            padding: 19px;
+            padding-bottom: Theme.touch ? 18px : root.short ? 14px : 20px;
+            spacing: root.short ? 12px : 18px;
+            if !Theme.touch: Text { text: root.title; color: Theme.text; font-size: Theme.heading + 1px; font-weight: 500; }
+            VerticalLayout {
+                spacing: 10px;
+                Centred {
+                    Segmented { modal: App.requests.length == 0;
+                        label: "What the code is for";
+                        // Not "Add a device": that's what the other device does with it (Add device).
+                        options: ["Pairing", "Receive once", "Share a link"];
+                        // Both ways: the tab lit is always the one showing, however it changed.
+                        selected <=> App.code-tab;
+                        changed(i) => { App.code-tab-changed(i); }
+                    }
+                }
+                // What happened to the link on show (the network changed, say), in place of what
+                // the tab does, read out as it happens.
+                // Whole, over two lines if need be; and a try at sharing more that didn't work,
+                // while this link still does, with its way to try again.
+                if !Theme.touch && root.said && App.code-tab == 2 && App.share-problem != "": VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+                        accessible-role: text;
+                        accessible-label: App.share-problem;
+                        accessible-live-region: polite;
+                        Icon { d: Icons.warning; size: 13px; color: Theme.warning; y: min((parent.height - self.height) / 2, 2px); }
+                        Text { text: App.share-problem; color: Theme.text; font-size: Theme.small; wrap: word-wrap; accessible-role: none; }
+                    }
+                    if App.share-retry && !App.share-preparing: Centred {
+                        Button { modal: App.requests.length == 0;
+                            text: "Try again";
+                            kind: 3;
+                            height: 28px;
+                            font-size: 12.5px;
+                            clicked => { App.share-again(); }
+                        }
+                    }
+                }
+                // What the one picked does, before anything else.
+                if !Theme.touch && root.said && !(App.code-tab == 2 && App.share-problem != ""): Text {
+                    text: App.code-tab == 0 ? "Both can send to each other without asking."
+                        : App.code-tab == 2 ? "Opens in any browser on this network, until you stop sharing."
+                        : root.short ? "One transfer, without asking."
+                        : "One transfer, without asking. They don't join your devices.";
+                    color: Theme.secondary;
+                    font-size: Theme.small;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
             }
+            if App.code-tab != 2 && !root.blocked && !root.offline: CodeView { qr: root.qr; short: root.short; }
+            if root.blocked: BlockedView { min-height: root.body; alignment: center; }
+            if root.offline: OfflineView { min-height: root.body; alignment: center; }
+            // A little smaller than the codes' own, so this tab is no taller than theirs and the
+            // sheet doesn't move as the tabs change.
+            if App.code-tab == 2: ShareView { qr: root.share-qr; short: root.short; min-height: root.body; alignment: center; }
         }
-        if App.code-tab != 2: CodeView { qr: root.qr; }
-        if App.code-tab == 2: ShareView { qr: root.qr; }
-        HorizontalLayout {
-            spacing: 10px;
-            if App.code-tab != 2 && !Theme.touch: Button { modal: App.requests.length == 0; text: "Copy code"; icon: Icons.clipboard; height: 38px; clicked => { App.copy-code(); } }
-            if App.code-tab != 2: Button { modal: App.requests.length == 0;
+        Footer {
+            radius: root.border-radius;
+            pad: root.short ? 12px : 18px;
+            align: root.buttons == 1 && !Theme.touch ? LayoutAlignment.end : LayoutAlignment.stretch;
+            // The buttons share the bottom evenly.
+            // On a computer the code is usually pasted on the other one: copying it is the step.
+            if root.blocked: Button { modal: App.requests.length == 0;
+                text: "Open Settings";
+                kind: 1;
+                height: Theme.touch ? 50px : 38px;
+                font-size: Theme.touch ? 15px : 13px;
+                width: root.each;
+                clicked => { App.code-open = false; App.close-code(); App.navigate(3); }
+            }
+            if App.code-tab != 2 && !root.blocked && !root.offline && !Theme.touch: Button { modal: App.requests.length == 0;
+                // How copying went, said here for a moment, not in a message over the dialog.
+                text: App.copy-said != "" ? App.copy-said : "Copy code";
+                icon: App.copy-said == "" ? Icons.copy : App.copy-said == "Copied" ? Icons.check : Icons.warning;
+                kind: 1;
+                // Not until there's a code to copy.
+                enabled: App.code-image.width > 0;
+                height: 38px;
+                width: root.each;
+                clicked => { App.copy-code(); }
+            }
+            if App.code-tab != 2 && !root.blocked && !root.offline: Button { modal: App.requests.length == 0;
                 text: "New code";
                 icon: Icons.refresh;
                 height: Theme.touch ? 50px : 38px;
                 font-size: Theme.touch ? 15px : 13px;
-                horizontal-stretch: 1;
-                max-width: 10000px;
+                width: root.each;
                 clicked => { App.new-code(); }
             }
+            if App.code-tab == 2 && App.sharing && !Theme.touch: Button { modal: App.requests.length == 0;
+                text: App.copy-said != "" ? App.copy-said : "Copy link";
+                icon: App.copy-said == "" ? Icons.copy : App.copy-said == "Copied" ? Icons.check : Icons.warning;
+                kind: 1;
+                // Off the network the link can't be opened, so it isn't offered to copy.
+                enabled: !App.share-offline;
+                height: 38px;
+                width: root.each;
+                clicked => { App.copy-share(); }
+            }
+            // Sharing goes on after this closes (the Send page has a line to stop it), or stops here.
             if App.code-tab == 2 && App.sharing: Button { modal: App.requests.length == 0;
                 text: "Stop sharing";
                 height: Theme.touch ? 50px : 38px;
                 font-size: Theme.touch ? 15px : 13px;
-                horizontal-stretch: 1;
-                max-width: 10000px;
+                width: root.each;
                 clicked => { App.stop-share(); }
             }
             Button { modal: App.requests.length == 0;
-                text: "Done";
-                kind: 1;
+                text: "Close";
                 height: Theme.touch ? 50px : 38px;
                 font-size: Theme.touch ? 15px : 13px;
-                horizontal-stretch: 1;
-                max-width: 10000px;
+                width: root.each;
                 clicked => { App.code-open = false; App.close-code(); }
             }
         }
@@ -205,7 +606,9 @@ export component CodeSheet inherits Panel {
 // A code read off another device: who it is, what using it does, and a yes or no.
 export component FoundSheet inherits Panel {
     property <bool> pair: App.found-purpose == 0;
-    border-radius: Theme.touch ? 38px : 24px;
+    // Sending once with nothing waiting to go: files or a folder, picked here, as on Send.
+    property <bool> pick: !root.pair && !Theme.touch && !(App.staged-count > 0 && !App.staged-link);
+    border-radius: Theme.touch ? 38px : Theme.radius;
     height: lay.preferred-height;
     accessible-role: groupbox;
     accessible-label: pair ? "Add a device" : "Send once";
@@ -220,105 +623,116 @@ export component FoundSheet inherits Panel {
         changed asks => { if self.asks == 0 { self.focus(); } }
     }
     lay := VerticalLayout {
-        padding-left: 20px;
-        padding-right: 20px;
-        padding-top: 22px;
-        padding-bottom: 20px;
+        // Inside the panel's 1px rim, so the band along the bottom meets it.
+        padding: 1px;
         spacing: 0px;
-        Caps {
-            text: root.pair ? "Add a device" : "Send once";
-            aside: "from a Zipp code";
-            padding-left: 4px;
-            padding-right: 4px;
-        }
-        HorizontalLayout {
-            padding-left: 4px;
-            padding-right: 4px;
-            padding-top: 18px;
-            padding-bottom: 18px;
-            spacing: 14px;
-            Disc { icon: Kinds.icon(App.found-kind); size: 46px; on-panel: true; y: (parent.height - self.height) / 2; }
-            VerticalLayout {
-                alignment: center;
-                spacing: 3px;
-                horizontal-stretch: 1;
-                Text {
-                    text: root.pair ? "Make " + App.found-name + " one of yours?" : "Send to " + App.found-name;
-                    color: Theme.text;
-                    font-size: Theme.touch ? 18px : 16px;
-                    font-weight: 500;
-                    letter-spacing: -0.3px;
-                    wrap: word-wrap;
-                }
-                Text { text: App.found-detail; color: Theme.secondary; font-size: 12.5px; overflow: elide; }
+        VerticalLayout {
+            padding: 19px;
+            // On a phone the buttons follow straight on, under the sheet's own spacing.
+            padding-bottom: Theme.touch ? 0px : 8px;
+            spacing: 0px;
+            // A title like the other dialogs on a computer; a label over the sheet on a phone.
+            if !Theme.touch: Text {
+                text: root.pair ? "Add a device" : "Send once";
+                color: Theme.text;
+                font-size: Theme.heading + 1px;
+                font-weight: 500;
             }
-        }
-        Rectangle {
-            height: wl.preferred-height;
-            border-radius: Theme.touch ? 22px : 16px;
-            background: Theme.well;
-            border-width: 1px;
-            border-color: Theme.divider;
-            wl := HorizontalLayout {
-                padding: 16px;
-                spacing: 13px;
-                Rectangle {
-                    width: 24px;
-                    height: 24px;
-                    y: 0;
-                    border-radius: 12px;
-                    background: Theme.accent;
-                    Icon { d: Icons.check; size: 15px; color: Theme.on-accent; weight: 2px; }
-                }
+            if Theme.touch: Caps {
+                text: root.pair ? "Add a device" : "Send once";
+                aside: "from a Zipp code";
+                padding-left: 4px;
+                padding-right: 4px;
+            }
+            // The device the code is from.
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                padding-top: 16px;
+                padding-bottom: 16px;
+                spacing: 14px;
+                Disc { icon: Kinds.icon(App.found-kind); size: 42px; on-panel: true; y: (parent.height - self.height) / 2; }
                 VerticalLayout {
-                    spacing: 3px;
+                    alignment: center;
+                    spacing: 2px;
                     horizontal-stretch: 1;
-                    Text { text: root.pair ? "It's the device on that screen" : App.found-name + " is expecting it"; color: Theme.text; font-size: 14px; font-weight: 500; wrap: word-wrap; }
-                    Text {
-                        text: root.pair
-                            ? "Its key matches the one in the code, so nothing can sit in between. No numbers to compare."
-                            : "It arrives without a prompt on their side. The code works for this one send.";
-                        color: Theme.secondary;
-                        font-size: 12px;
-                        wrap: word-wrap;
+                    Text { text: App.found-name; color: Theme.text; font-size: 15px; font-weight: 500; wrap: word-wrap; }
+                    Text { text: App.found-detail; color: Theme.secondary; font-size: 12.5px; overflow: elide; }
+                }
+            }
+            // What saying yes does, first; then how it's kept safe, said as what happens, not as
+            // done already.
+            Rectangle {
+                height: wl.preferred-height;
+                border-radius: Theme.radius-inner;
+                background: Theme.well;
+                border-width: 1px;
+                border-color: Theme.divider;
+                wl := HorizontalLayout {
+                    padding: 14px;
+                    spacing: 12px;
+                    Icon { d: root.pair ? Icons.shield-check : Icons.send; size: 18px; color: Theme.secondary; y: 0; }
+                    VerticalLayout {
+                        spacing: 3px;
+                        horizontal-stretch: 1;
+                        Text { text: root.pair ? "You can both send to each other without asking" : root.pick ? App.found-name + " is ready to receive" : App.found-name + " is expecting it"; color: Theme.text; font-size: 13.5px; font-weight: 500; wrap: word-wrap; }
+                        Text {
+                            text: root.pair
+                                ? "Zipp checks its key against the code each time it connects, so no other device can stand in for it."
+                                : root.pick ? "Pick files or a folder. They arrive without a prompt while the code is still open there, and it works for one send."
+                                : "It arrives without a prompt while the code is still open on their side. It works for this one send.";
+                            color: Theme.secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }
-        }
-        VerticalLayout {
-            padding-left: 4px;
-            padding-right: 4px;
-            padding-top: 14px;
-            padding-bottom: 16px;
-            spacing: 8px;
-            Text {
-                text: root.pair ? "Each sends to the other without asking, both ways, even when either receives only from its own devices." : "Neither of you becomes one of the other's devices.";
-                color: Theme.secondary;
-                font-size: 12px;
-                wrap: word-wrap;
+            // Sending once: what it doesn't do, next to the yes.
+            VerticalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                padding-top: root.pair && App.found-error == "" ? 0px : 16px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                if !root.pair: Text {
+                    text: "This doesn't add either of you to the other's devices.";
+                    color: Theme.secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                if App.found-error != "": Text { text: App.found-error; color: Theme.danger; font-size: Theme.small; wrap: word-wrap; }
             }
-            if App.found-error != "": Text { text: App.found-error; color: Theme.danger; font-size: Theme.small; wrap: word-wrap; }
         }
-        HorizontalLayout {
-            spacing: 10px;
+        ff := Footer {
+            radius: root.border-radius;
+            buttons: root.pick ? 3 : 2;
             Button { modal: App.requests.length == 0;
-                text: "Cancel";
-                height: Theme.touch ? 50px : 38px;
-                font-size: Theme.touch ? 15px : 13px;
-                horizontal-stretch: 1;
-                max-width: 10000px;
-                clicked => { App.found-cancel(); }
-            }
-            Button { modal: App.requests.length == 0;
-                text: App.found-busy ? "Connecting…" : root.pair ? "Make it mine" : App.staged-count > 0 && !App.staged-link ? "Send " + App.staged-title : "Choose what to send";
+                text: App.found-busy ? "Connecting…" : root.pair ? "Add to my devices" : root.pick ? "Files…" : App.staged-count > 0 && !App.staged-link ? "Send " + App.staged-title : "Choose what to send";
+                label: root.pick && !App.found-busy ? "Choose files to send" : "";
                 icon: root.pair && !App.found-busy ? Icons.check : "";
                 kind: 1;
                 enabled: !App.found-busy;
                 height: Theme.touch ? 50px : 38px;
                 font-size: Theme.touch ? 15px : 13px;
-                horizontal-stretch: 1.4;
-                max-width: 10000px;
+                width: ff.each;
                 clicked => { App.found-confirm(); }
+            }
+            if root.pick: Button { modal: App.requests.length == 0;
+                text: "Folder…";
+                label: "Choose a folder to send";
+                enabled: !App.found-busy;
+                height: 38px;
+                font-size: 13px;
+                width: ff.each;
+                clicked => { App.found-folder(); }
+            }
+            Button { modal: App.requests.length == 0;
+                text: "Cancel";
+                height: Theme.touch ? 50px : 38px;
+                font-size: Theme.touch ? 15px : 13px;
+                width: ff.each;
+                clicked => { App.found-cancel(); }
             }
         }
     }

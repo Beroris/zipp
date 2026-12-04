@@ -4,7 +4,7 @@
 import { Theme, Icons, Modal } from "theme.slint";
 import { App } from "state.slint";
 import { Icon, Panel, FocusRing } from "widgets.slint";
-import { ThisDeviceCard } from "send.slint";
+import { ThisDeviceCard, ReceiveButton } from "send.slint";
 
 component NavItem inherits Rectangle {
     in property <string> icon;
@@ -17,9 +17,9 @@ component NavItem inherits Rectangle {
     border-radius: self.height / 2;
     background: active ? Theme.hover : ta.has-hover ? Theme.hover.with-alpha(0.5) : transparent;
     accessible-role: tab;
-    accessible-label: label;
+    accessible-label: label + (count > 0 ? ", " + count + " in progress" : "");
     accessible-item-selected: active;
-    accessible-action-default => { App.navigate(index); }
+    accessible-action-default => { if Modal.open { return; } App.navigate(index); }
     animate background { duration: Theme.quick; }
     HorizontalLayout {
         padding-left: !root.labelled ? 18px : Theme.touch ? 16px : 13px;
@@ -55,7 +55,6 @@ component NavItem inherits Rectangle {
         }
     }
     ta := TouchArea {
-        mouse-cursor: pointer;
         clicked => { App.navigate(root.index); }
     }
 }
@@ -87,28 +86,63 @@ component SideItem inherits Rectangle {
     in property <int> index;
     in property <int> count;
     in property <string> keys;
+    // Folded to its icon, in a narrow window: its name in a tip.
+    in property <bool> rail;
     property <bool> active: App.page == index;
-    // Reached by Tab: a ring shows then, never after a click.
+    // Reached by the keyboard: a ring shows then, never after a click.
     property <bool> keyed;
+    // The arrow keys, Home or End, asking for another page: its index.
+    callback go(int);
+    public function take-focus() {
+        root.keyed = true;
+        fs.focus();
+    }
     height: 30px;
     border-radius: Theme.radius-control;
     background: active ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
     accessible-role: tab;
-    accessible-label: label;
+    accessible-label: label + (count > 0 ? ", " + count + " in progress" : "");
     accessible-item-selected: active;
-    accessible-action-default => { App.navigate(index); }
+    accessible-action-default => { if Modal.open { return; } App.navigate(index); }
     animate background { duration: Theme.quick; }
+    // The page and its keys, as Windows' tips give a shortcut: the count is beside the icon.
+    property <string> tip: root.label + " (" + root.keys + ")";
+    if root.rail && ta.has-hover && !root.tipped: Tooltip {
+        Text { text: root.tip; color: Theme.text; font-size: Theme.small; }
+    }
+    // Folded, with the keyboard: the same words beside it, as hovering shows, covering none of
+    // the other pages.
+    property <bool> tipped: root.rail && fs.has-focus && root.keyed && !Modal.open;
+    changed tipped => { root.show-tip(); }
+    // New words for the one on show (or put away by the timer): they're just changed. One put
+    // away with Escape stays away.
+    changed tip => { if root.tipped && Modal.tip != "" { Modal.tip = root.tip; } }
+    function show-tip() {
+        if root.tipped {
+            Modal.tip = root.tip;
+            Modal.tip-x = root.absolute-position.x + root.width + 8px;
+            // The page's title is level with the first two pages: their tips go clear of it,
+            // the first's a little up and the second's a little down, rather than over its words.
+            Modal.tip-y = root.absolute-position.y + root.height / 2 + (root.index == 0 ? -7px : root.index == 1 ? 10px : 0px);
+            Modal.tip-above = false;
+            Modal.tip-beside = true;
+            Modal.tip-turn += 1;
+        } else if Modal.tip == root.tip {
+            Modal.tip = "";
+        }
+    }
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 9px;
-        spacing: 9px;
+        padding-left: root.rail ? 0px : 9px;
+        padding-right: root.rail ? 0px : 9px;
+        spacing: root.rail ? 4px : 9px;
+        alignment: root.rail ? LayoutAlignment.center : LayoutAlignment.stretch;
         Icon {
             d: root.icon;
             size: 16px;
             color: root.active ? Theme.text : Theme.secondary;
             y: (parent.height - self.height) / 2;
         }
-        Text {
+        if !root.rail: Text {
             text: root.label;
             color: root.active ? Theme.text : Theme.secondary;
             font-size: 13px;
@@ -116,79 +150,102 @@ component SideItem inherits Rectangle {
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
-        if root.count > 0: Rectangle {
+        if !root.rail && root.count > 0: Rectangle {
             width: max(18px, n.preferred-width + 10px);
             height: 18px;
             y: (parent.height - self.height) / 2;
             border-radius: 5px;
-            background: Theme.raised;
+            // On the selected page's fill too, it stays a pill of its own.
+            background: root.active ? Theme.surface : Theme.raised;
             n := Text {
                 text: root.count;
                 color: Theme.text;
-                font-size: 11px;
+                font-size: 12px;
                 font-weight: 500;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
         }
-        if root.count == 0 && ta.has-hover: Text {
+        if !root.rail && root.count == 0 && ta.has-hover: Text {
             text: root.keys;
             color: Theme.tertiary;
-            font-size: 11px;
+            font-size: 12px;
             vertical-alignment: center;
         }
     }
+    // Folded, what's in progress is still counted: a plain number just after the icon, on its
+    // line, so it reads as a count; placed by hand, so the icons stay in one column.
+    if root.rail && root.count > 0: Text {
+        x: root.width / 2 + 9px;
+        height: root.height;
+        vertical-alignment: center;
+        text: root.count > 9 ? "9+" : root.count;
+        color: Theme.text;
+        font-size: 11px;
+        font-weight: 600;
+        accessible-role: none;
+    }
     ta := TouchArea {
-        mouse-cursor: pointer;
         clicked => { App.navigate(root.index); }
     }
     fs := FocusScope {
         focus-on-click: false;
+        // One Tab stop for all the pages, the one on show; the arrow keys go between them.
+        focus-on-tab-navigation: root.active;
         enabled: !Modal.open;
-        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; Modal.on-nav = true; }
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation || ((r == FocusReason.programmatic || r == FocusReason.window-activation) && root.keyed); Modal.on-nav = true; }
         focus-lost => { Modal.on-nav = false; }
         key-pressed(e) => {
             // A control behind a dialog keeps the focus it had, but not its keys.
             if !self.enabled { return reject; }
+            // Escape puts its tip away, as Windows' do.
+            if e.text == Key.Escape && Modal.tip != "" && Modal.tip == root.tip { Modal.tip = ""; return accept; }
             if e.text == Key.Return || e.text == " " { App.navigate(root.index); return accept; }
+            if e.text == Key.DownArrow { root.go(Math.mod(root.index + 1, 4)); return accept; }
+            if e.text == Key.UpArrow { root.go(Math.mod(root.index + 3, 4)); return accept; }
+            if e.text == Key.Home { root.go(0); return accept; }
+            if e.text == Key.End { root.go(3); return accept; }
             reject
         }
     }
-    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    FocusRing { show: fs.has-focus && root.keyed && !Modal.open; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
 }
 
-// A computer's window: the app's name, the pages, and this device with who may send to it.
+// A computer's window: the pages, and this device with who may send to it. The app's name and
+// icon are in the title bar, so not here too.
 export component Sidebar inherits Rectangle {
-    width: 200px;
+    // A small window: the pages keep their names, and the page beside them gets the room.
+    in property <bool> slim;
+    // A narrow one: only their icons (names in tips), and who can send as an icon too.
+    in property <bool> rail;
+    width: rail ? 56px : slim ? 168px : 200px;
     accessible-role: tab-list;
     accessible-label: "Pages";
+    // The keyboard moves to the page and shows it, as a list of tabs does.
+    function go(i: int) {
+        if i == 0 { s0.take-focus(); }
+        if i == 1 { s1.take-focus(); }
+        if i == 2 { s2.take-focus(); }
+        if i == 3 { s3.take-focus(); }
+        App.navigate(i);
+    }
     VerticalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        padding-top: 14px;
+        // The first page lines up with the panel beside it, which starts 8px down. Folded, the
+        // pages are a little wider than tall, so a count beside an icon stays inside its fill.
+        padding-left: root.rail ? 6px : 10px;
+        padding-right: root.rail ? 6px : 10px;
+        padding-top: 8px;
         padding-bottom: 10px;
         spacing: 0px;
-        HorizontalLayout {
-            height: 30px;
-            padding-left: 9px;
-            spacing: 9px;
-            Image {
-                source: @image-url("../../../assets/icon.svg");
-                width: 20px;
-                height: 20px;
-                y: (parent.height - self.height) / 2;
-            }
-            Text { text: "Zipp"; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-        }
-        Rectangle { height: 14px; }
         VerticalLayout {
             spacing: 2px;
-            SideItem { icon: Icons.send; label: "Send"; index: 0; keys: "Ctrl 1"; }
-            SideItem { icon: Icons.transfers; label: "Transfers"; index: 1; count: App.active-count; keys: "Ctrl 2"; }
-            SideItem { icon: Icons.history; label: "History"; index: 2; keys: "Ctrl 3"; }
-            SideItem { icon: Icons.settings; label: "Settings"; index: 3; keys: "Ctrl ,"; }
+            s0 := SideItem { icon: Icons.send; label: "Send"; index: 0; keys: "Ctrl+1"; rail: root.rail; height: root.rail ? 36px : 30px; go(i) => { root.go(i); } }
+            s1 := SideItem { icon: Icons.transfers; label: "Transfers"; index: 1; count: App.active-count; keys: "Ctrl+2"; rail: root.rail; height: root.rail ? 36px : 30px; go(i) => { root.go(i); } }
+            s2 := SideItem { icon: Icons.history; label: "History"; index: 2; keys: "Ctrl+3"; rail: root.rail; height: root.rail ? 36px : 30px; go(i) => { root.go(i); } }
+            s3 := SideItem { icon: Icons.settings; label: "Settings"; index: 3; keys: "Ctrl+,"; rail: root.rail; height: root.rail ? 36px : 30px; go(i) => { root.go(i); } }
         }
         Rectangle { vertical-stretch: 1; }
-        ThisDeviceCard { }
+        if !root.rail: ThisDeviceCard { }
+        if root.rail: ReceiveButton { }
     }
 }

@@ -33,7 +33,35 @@ pub struct Stats {
     pub files: AtomicU64,
     /// Received files that have passed their check, by entry index, not yet reported.
     pub landed: Mutex<Vec<u32>>,
+    /// Everything has gone across; the receiver is checking the last of it and putting it in
+    /// place. Too late to cancel: it would be there anyway.
+    pub finishing: AtomicBool,
+    /// Sending: finishing has gone on a long while (FINISH_PATIENCE) with no word that it's in
+    /// place, so it can be given up on again, as not known to have got there. `finishing` then
+    /// says whether the receiver is still saying it's at work (true) or has gone quiet.
+    pub stalled: AtomicBool,
 }
+
+/// How long a sender waits, once everything has gone across, before it may give up on hearing
+/// that it got there. Putting things in place takes moments; a minute means something's stuck
+/// over there (a network drive that stopped answering, say).
+const FINISH_PATIENCE: Duration = Duration::from_secs(60);
+
+/// And how long after the receiver's last word before it stops waiting altogether, as not known
+/// to have got there.
+pub(crate) const FINISH_GIVE_UP: Duration = Duration::from_secs(10 * 60);
+
+/// A receiver that has said nothing for this long has gone quiet: it says it's still saving every
+/// STILL_SAVING_EVERY.
+const QUIET: Duration = Duration::from_secs(15);
+
+/// How often a receiver that has it all says it's still at work on the last of it (checking it,
+/// writing it out, putting it in place), so a slow disk isn't taken for silence.
+const STILL_SAVING_EVERY: Duration = Duration::from_secs(5);
+
+/// Said of a send that went across whole but was never confirmed: see [`Failure::Unconfirmed`].
+/// Interfaces tell it apart by this, to say it more softly than a failure.
+pub const UNCONFIRMED: &str = "Not confirmed, so it may have arrived. Check to find out";
 
 /// Reusable data buffers.
 #[derive(Default)]
@@ -131,6 +159,9 @@ pub enum Failure {
     Connection(io::Error),
     /// The peer broke the protocol.
     Protocol(String),
+    /// Everything went across, but the receiver never said it was there, and the sender stopped
+    /// waiting. It may well have got there: trying again (same number) finds out.
+    Unconfirmed,
 }
 
 impl std::fmt::Display for Failure {
@@ -139,6 +170,23 @@ impl std::fmt::Display for Failure {
             Failure::Cancelled { by_peer: true } => f.write_str("Cancelled by the other device"),
             Failure::Cancelled { by_peer: false } => f.write_str("Cancelled"),
             Failure::PeerAborted(r, d) | Failure::Local(r, d) => {
+                // A file named in what went wrong goes in the sentence: "Couldn't read Budget.xlsx:
+                // another app is using it". What went wrong over there says so, so it isn't
+                // looked for here.
+                let named = d.contains(": ");
+                let there = matches!(self, Failure::PeerAborted(..));
+                match r {
+                    AbortReason::ReadFailed if named && there => return write!(f, "The other device couldn't read {d}"),
+                    AbortReason::WriteFailed if named && there => return write!(f, "The other device couldn't save {d}"),
+                    AbortReason::ReadFailed if named => return write!(f, "Couldn't read {d}"),
+                    AbortReason::WriteFailed if named => return write!(f, "Couldn't save {d}"),
+                    AbortReason::ReadFailed | AbortReason::WriteFailed if there => {
+                        let what = if *r == AbortReason::ReadFailed { "The other device couldn't read a file" } else { "The other device couldn't save a file" };
+                        return if d.is_empty() { f.write_str(what) } else { write!(f, "{what}: {d}") };
+                    }
+                    AbortReason::DiskFull => return f.write_str("Not enough space on the receiving device"),
+                    _ => {}
+                }
                 let what = match r {
                     AbortReason::DiskFull => "Not enough space on the receiving device",
                     AbortReason::WriteFailed => "Couldn't save the file",
@@ -152,6 +200,7 @@ impl std::fmt::Display for Failure {
             }
             Failure::Connection(e) => f.write_str(&connection_lost(e)),
             Failure::Protocol(d) => write!(f, "The other device sent something unexpected ({d})"),
+            Failure::Unconfirmed => f.write_str(UNCONFIRMED),
         }
     }
 }
@@ -164,7 +213,7 @@ pub fn connection_lost(e: &io::Error) -> String {
     match e.kind() {
         TimedOut => "The connection timed out".into(),
         ConnectionReset | ConnectionAborted | UnexpectedEof | BrokenPipe | NotConnected => "Connection lost".into(),
-        _ => format!("Connection lost ({e})"),
+        _ => format!("Connection lost: {}", crate::plain_error(e)),
     }
 }
 
@@ -261,7 +310,7 @@ fn read_files(jobs: Vec<FileJob>, tx: mpsc::Sender<ReadEvt>, pool: Arc<Pool>) {
         let name = job.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut f = match open_for_reading(&job.path) {
             Ok(f) => f,
-            Err(e) => return fail(format!("{name}: {e}")),
+            Err(e) => return fail(format!("{name}: {}", crate::plain_error(&e))),
         };
         if tx.blocking_send(ReadEvt::Start { index: job.index, offset: job.offset }).is_err() {
             return;
@@ -276,8 +325,8 @@ fn read_files(jobs: Vec<FileJob>, tx: mpsc::Sender<ReadEvt>, pool: Arc<Pool>) {
             scratch.resize(want, 0);
             match read_full(&mut f, &mut scratch) {
                 Ok(n) if n == want => hash.update(&scratch),
-                Ok(_) => return fail(format!("{name} got shorter while it was being sent")),
-                Err(e) => return fail(format!("{name}: {e}")),
+                Ok(_) => return fail(format!("{name}: it got shorter while it was being sent")),
+                Err(e) => return fail(format!("{name}: {}", crate::plain_error(&e))),
             }
             skip -= want as u64;
         }
@@ -289,8 +338,8 @@ fn read_files(jobs: Vec<FileJob>, tx: mpsc::Sender<ReadEvt>, pool: Arc<Pool>) {
             buf.resize(want, 0);
             match read_full(&mut f, &mut buf) {
                 Ok(n) if n == want => {}
-                Ok(_) => return fail(format!("{name} got shorter while it was being sent")),
-                Err(e) => return fail(format!("{name}: {e}")),
+                Ok(_) => return fail(format!("{name}: it got shorter while it was being sent")),
+                Err(e) => return fail(format!("{name}: {}", crate::plain_error(&e))),
             }
             hash.update(&buf);
             left -= want as u64;
@@ -362,16 +411,64 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
         if let Err(e) = out.send(&Msg::Done).await {
             return Err(explain(incoming, e).await);
         }
-        // The receiver verifies and moves everything into place, then says Complete.
+        // The receiver verifies and moves everything into place, then says Complete. It reads
+        // nothing more from here, so a cancel now would only call "Cancelled" what gets there
+        // anyway: Cancel goes from the screen, and only quitting stops waiting.
+        stats.finishing.store(true, Ordering::Relaxed);
+        // A cancel asked for meanwhile is kept, and done if it's still waiting after a minute.
+        let mut asked = false;
+        let patience = tokio::time::sleep(FINISH_PATIENCE);
+        tokio::pin!(patience);
+        let give_up = tokio::time::sleep(FINISH_GIVE_UP);
+        tokio::pin!(give_up);
+        // Whether the receiver has said lately that it's still saving.
+        let quiet = tokio::time::sleep(QUIET);
+        tokio::pin!(quiet);
+        let mut heard = false;
+        let mut stalled = false;
         loop {
             tokio::select! {
                 biased;
-                _ = cancelled(cancel) => {
-                    let _ = out.send(&stop_msg(quitting.load(Ordering::Relaxed))).await;
-                    return Err(Failure::Cancelled { by_peer: false });
+                _ = cancelled(cancel), if !asked => {
+                    asked = true;
+                    let quit = quitting.load(Ordering::Relaxed);
+                    if quit || stalled {
+                        let _ = out.send(&stop_msg(quit)).await;
+                        return Err(if quit { Failure::Cancelled { by_peer: false } } else { Failure::Unconfirmed });
+                    }
+                }
+                _ = &mut patience, if !stalled => {
+                    stalled = true;
+                    if asked {
+                        let _ = out.send(&stop_msg(false)).await;
+                        return Err(Failure::Unconfirmed);
+                    }
+                    // Stop waiting comes on, whether it's still saving over there or has gone quiet.
+                    stats.stalled.store(true, Ordering::Relaxed);
+                    stats.finishing.store(heard, Ordering::Relaxed);
+                }
+                _ = &mut quiet, if heard => {
+                    heard = false;
+                    if stalled {
+                        stats.finishing.store(false, Ordering::Relaxed);
+                    }
+                }
+                _ = &mut give_up => {
+                    let _ = out.send(&stop_msg(false)).await;
+                    return Err(Failure::Unconfirmed);
                 }
                 f = incoming.recv() => match f {
-                    Some(Ok(Frame::Msg(Msg::Progress { bytes }))) => stats.bytes.store(bytes, Ordering::Relaxed),
+                    // Still at work over there: the final deadline counts from its last word.
+                    Some(Ok(Frame::Msg(Msg::Progress { bytes }))) => {
+                        stats.bytes.store(bytes, Ordering::Relaxed);
+                        let now = tokio::time::Instant::now();
+                        give_up.as_mut().reset(now + FINISH_GIVE_UP);
+                        quiet.as_mut().reset(now + QUIET);
+                        heard = true;
+                        if stalled {
+                            stats.finishing.store(true, Ordering::Relaxed);
+                        }
+                    }
                     Some(Ok(Frame::Msg(Msg::Complete))) => return Ok(()),
                     Some(Ok(Frame::Msg(m))) => return Err(peer_message(m)),
                     Some(Ok(Frame::Data(_))) => return Err(Failure::Protocol("data from the receiver".into())),
@@ -401,11 +498,13 @@ pub struct Held {
     bytes: Vec<AtomicU64>,
     /// Set when the app is quitting: its cancel isn't the person giving up on the files.
     quitting: Arc<AtomicBool>,
+    /// Everything arrived and checked out, and is being moved into place.
+    placing: AtomicBool,
 }
 
 impl Held {
     pub fn new(initial: &[u64], quitting: Arc<AtomicBool>) -> Held {
-        Held { bytes: initial.iter().map(|&n| AtomicU64::new(n)).collect(), quitting }
+        Held { bytes: initial.iter().map(|&n| AtomicU64::new(n)).collect(), quitting, placing: AtomicBool::new(false) }
     }
     pub fn snapshot(&self) -> Vec<u64> {
         self.bytes.iter().map(|n| n.load(Ordering::Relaxed)).collect()
@@ -421,12 +520,14 @@ impl Held {
 }
 
 /// Whether a failed receive leaves its partial data for a later attempt: when the connection
-/// simply dropped, or this app is quitting (Windows shutting down, say), and there's something
-/// worth keeping. Cancelling, a failed check or a full disk start over.
+/// simply dropped, this app is quitting (Windows shutting down, say), or everything arrived
+/// whole but couldn't be moved into place (another app held it), and there's something worth
+/// keeping. Cancelling, a failed check or a full disk start over.
 pub fn keeps_partials(f: &Failure, held: &Held) -> bool {
     let interrupted = match f {
         Failure::Connection(_) | Failure::PeerAborted(AbortReason::Closing, _) => true,
         Failure::Cancelled { by_peer: false } => held.quitting.load(Ordering::Relaxed),
+        Failure::Local(AbortReason::WriteFailed, _) => held.placing.load(Ordering::Relaxed),
         _ => false,
     };
     interrupted && held.total() > 0
@@ -465,7 +566,7 @@ type WriteResult = Result<(), (AbortReason, String)>;
 /// `resuming`: the partial items are left over from an earlier attempt of this same transfer,
 /// so folders and files that already exist are this transfer's own.
 fn write_files(paths: Vec<PathBuf>, entries: Vec<Entry>, mut rx: mpsc::Receiver<WriteCmd>, stats: Arc<Stats>, pool: Arc<Pool>, held: Arc<Held>, resuming: bool) -> WriteResult {
-    let err = |e: io::Error, p: &PathBuf| (classify(&e), format!("{}: {e}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    let err = |e: io::Error, p: &PathBuf| (classify(&e), format!("{}: {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), crate::plain_error(&e)));
     // Folders first. create_dir (not create_dir_all) fails if anything is already there, so
     // this transfer only ever writes inside folders it made itself.
     for (i, e) in entries.iter().enumerate() {
@@ -509,6 +610,10 @@ fn write_files(paths: Vec<PathBuf>, entries: Vec<Entry>, mut rx: mpsc::Receiver<
                     // Reserve the space now: a full disk is reported at the start, not 9 GB in.
                     file.set_len(size).map_err(|x| err(x, path))?;
                 }
+                // From another computer, said as a download's is; it goes with the file when
+                // it's moved into place. Each time, so one carried on from an earlier attempt
+                // is marked too.
+                crate::fsx::mark_from_elsewhere(path);
                 cur = Some(Current { index, file, hash, written: offset });
             }
             WriteCmd::Chunk(buf) => {
@@ -548,6 +653,33 @@ fn write_files(paths: Vec<PathBuf>, entries: Vec<Entry>, mut rx: mpsc::Receiver<
     }
 }
 
+/// Moves every received item from its partial name into place, all or none: if one can't be
+/// moved, the ones already moved go back to their partial names, so a receive that fails here
+/// fails whole instead of leaving part of it saved under a failure. The error names the item,
+/// and any that couldn't be moved back (another app opened it meanwhile, say) and so stayed.
+fn place_all(plan: &Plan) -> Result<Vec<PathBuf>, String> {
+    let mut landed: Vec<(PathBuf, &PathBuf)> = Vec::with_capacity(plan.tops.len());
+    for top in &plan.tops {
+        match manifest::finish_top(top, &plan.dest) {
+            Ok(p) => landed.push((p, &top.partial)),
+            Err(e) => {
+                let stayed: Vec<String> = landed
+                    .iter()
+                    .rev()
+                    .filter(|(at, partial)| crate::fsx::rename_no_replace(at, partial).is_err())
+                    .filter_map(|(at, _)| Some(at.file_name()?.to_string_lossy().into_owned()))
+                    .collect();
+                let mut why = format!("{}: {}", top.name, crate::plain_error(&e));
+                if !stayed.is_empty() {
+                    why += &format!(". {} stayed saved", stayed.join(", "));
+                }
+                return Err(why);
+            }
+        }
+    }
+    Ok(landed.into_iter().map(|(p, _)| p).collect())
+}
+
 /// Deletes every partial item of a plan. Only paths this transfer created are touched.
 pub fn remove_partials(plan: &Plan) {
     for top in &plan.tops {
@@ -562,6 +694,10 @@ pub fn remove_partials(plan: &Plan) {
 /// `held` starts at what an earlier attempt left on disk (all zeros for a fresh transfer) and
 /// is where each file must start. On failure the partial files are removed, unless
 /// [`keeps_partials`] says they're worth keeping for another attempt.
+///
+/// `mark` is told `false` once everything has arrived and is about to be put in place (and
+/// says whether it may be), and `true` once it's there, before the sender is told so: a sender
+/// trying again meanwhile (it never heard) can be told it's there rather than sending it twice.
 #[allow(clippy::too_many_arguments)]
 pub async fn receive_files<W: AsyncWrite + Unpin>(
     out: &mut Out<W>,
@@ -572,6 +708,7 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
     pool: Arc<Pool>,
     held: Arc<Held>,
     cancel: &mut watch::Receiver<bool>,
+    mark: &(dyn Fn(bool) -> bool + Sync),
 ) -> Result<Vec<PathBuf>, Failure> {
     let files: Vec<u32> = entries.iter().enumerate().filter(|(_, e)| e.kind == EntryKind::File).map(|(i, _)| i as u32).collect();
     let sizes: Vec<u64> = entries.iter().map(|e| e.size).collect();
@@ -665,27 +802,38 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
         }
     }
     .await;
+    // Past cancelling from here on: the last of it is checked and put in place.
+    if result.is_ok() {
+        stats.finishing.store(true, Ordering::Relaxed);
+    }
 
     // Let the disk thread finish (or stop), then act on what it says.
     drop(wtx.take());
+    let bytes = stats.bytes.load(Ordering::Relaxed);
     let written = match done_rx.take() {
-        Some(rx) => rx.await.unwrap_or(Err((AbortReason::Other, "the disk writer stopped".into()))),
+        Some(rx) => still_saving(out, bytes, rx).await.unwrap_or(Err((AbortReason::Other, "the disk writer stopped".into()))),
         None => Err((AbortReason::Other, String::new())),
     };
     let failure = match (result, written) {
         (Ok(()), Ok(())) => {
-            let p = plan.clone();
-            let moved = tokio::task::spawn_blocking(move || p.tops.iter().map(|t| manifest::finish_top(t, &p.dest)).collect::<io::Result<Vec<_>>>())
-                .await
-                .unwrap_or_else(|e| Err(io::Error::other(e.to_string())));
+            held.placing.store(true, Ordering::Relaxed);
+            // Noted on disk first, so a check after a crash mid-way can't be told "not here";
+            // if it can't be, nothing is moved, and what arrived is kept for the next try.
+            let moved = if mark(false) {
+                let p = plan.clone();
+                still_saving(out, bytes, tokio::task::spawn_blocking(move || place_all(&p))).await.unwrap_or_else(|e| Err(e.to_string()))
+            } else {
+                Err("couldn't note that it was being saved".to_owned())
+            };
             match moved {
                 Ok(paths) => {
+                    mark(true);
                     let bytes = stats.bytes.load(Ordering::Relaxed);
                     let _ = out.msg(&Msg::Progress { bytes }).await;
                     let _ = out.send(&Msg::Complete).await;
                     return Ok(paths);
                 }
-                Err(e) => Failure::Local(AbortReason::WriteFailed, e.to_string()),
+                Err(detail) => Failure::Local(AbortReason::WriteFailed, detail),
             }
         }
         // Everything arrived but the disk thread failed on the last file (a hash mismatch, say).
@@ -706,4 +854,49 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
         let _ = tokio::task::spawn_blocking(move || remove_partials(&p)).await;
     }
     Err(failure)
+}
+
+/// Waits for `work`, telling the sender every so often that this end is still at it: its final
+/// deadline counts from the last word, so only a receiver that has gone quiet is given up on.
+async fn still_saving<W: AsyncWrite + Unpin, T>(out: &mut Out<W>, bytes: u64, work: impl std::future::Future<Output = T>) -> T {
+    tokio::pin!(work);
+    let mut every = tokio::time::interval_at(tokio::time::Instant::now() + STILL_SAVING_EVERY, STILL_SAVING_EVERY);
+    loop {
+        tokio::select! {
+            r = &mut work => return r,
+            _ = every.tick() => {
+                // A sender that's gone can't be told; the work goes on regardless.
+                let _ = out.send(&Msg::Progress { bytes }).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything arrived whole but couldn't be put in place: kept, so trying again only has to
+    /// put it there. Failing while it was still being written isn't.
+    #[test]
+    fn what_arrived_whole_is_kept_when_it_cant_be_put_in_place() {
+        let held = Held::new(&[5, 0], Arc::new(AtomicBool::new(false)));
+        let failed = Failure::Local(AbortReason::WriteFailed, "photo.jpg: another app is using it".into());
+        assert!(!keeps_partials(&failed, &held));
+        held.placing.store(true, Ordering::Relaxed);
+        assert!(keeps_partials(&failed, &held));
+        assert!(!keeps_partials(&Failure::Cancelled { by_peer: true }, &held));
+    }
+
+    #[test]
+    fn says_which_device_had_the_problem() {
+        let here = Failure::Local(AbortReason::ReadFailed, "Budget.xlsx: another app is using it".into());
+        let there = Failure::PeerAborted(AbortReason::ReadFailed, "Budget.xlsx: another app is using it".into());
+        assert_eq!(here.to_string(), "Couldn't read Budget.xlsx: another app is using it");
+        assert_eq!(there.to_string(), "The other device couldn't read Budget.xlsx: another app is using it");
+        let there = Failure::PeerAborted(AbortReason::WriteFailed, String::new());
+        assert_eq!(there.to_string(), "The other device couldn't save a file");
+        let full = Failure::PeerAborted(AbortReason::DiskFull, "x".into());
+        assert_eq!(full.to_string(), "Not enough space on the receiving device");
+    }
 }

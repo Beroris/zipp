@@ -33,6 +33,7 @@ pub mod kind {
     pub const PAIR_DECLINE: u8 = 15;
     pub const CLAIM: u8 = 16;
     pub const LINK: u8 = 17;
+    pub const CHECK: u8 = 18;
 }
 
 /// Longest web address a device may send to be opened.
@@ -89,7 +90,7 @@ pub const ROOT: u32 = u32::MAX;
 
 pub fn max_len(kind: u8) -> u32 {
     match kind {
-        kind::OFFER => MAX_OFFER,
+        kind::OFFER | kind::CHECK => MAX_OFFER,
         kind::DATA => MAX_DATA,
         _ => MAX_CONTROL,
     }
@@ -187,6 +188,16 @@ pub enum DeclineReason {
     Closing,
     /// The receiver can't write to its download folder (a drive was unplugged, say).
     CantSave,
+    /// Asked whether a send got here ([`Msg::Check`]): it didn't, as far as the receiver knows,
+    /// and nothing of it is waiting to be finished.
+    NotHere,
+    /// Asked whether a send got here, without the rest of it to follow: part of it is here,
+    /// waiting to be finished, and is kept.
+    Partly,
+    /// Asked whether a send got here: the receiver can't say. It doesn't keep records that far
+    /// back (or let some that old go to make room), or what it had waiting of it has gone from
+    /// the disk (deleted, or put in place just as it stopped, before that was recorded).
+    Forgotten,
 }
 
 impl DeclineReason {
@@ -200,6 +211,9 @@ impl DeclineReason {
             DeclineReason::Invalid => 6,
             DeclineReason::Closing => 7,
             DeclineReason::CantSave => 8,
+            DeclineReason::NotHere => 9,
+            DeclineReason::Partly => 10,
+            DeclineReason::Forgotten => 11,
         }
     }
     fn from_code(c: u8) -> DeclineReason {
@@ -211,6 +225,9 @@ impl DeclineReason {
             6 => DeclineReason::Invalid,
             7 => DeclineReason::Closing,
             8 => DeclineReason::CantSave,
+            9 => DeclineReason::NotHere,
+            10 => DeclineReason::Partly,
+            11 => DeclineReason::Forgotten,
             _ => DeclineReason::Declined,
         }
     }
@@ -259,6 +276,18 @@ impl AbortReason {
 pub enum Msg {
     Hello(Hello),
     Offer(Offer),
+    /// Asks only whether an earlier send got here: the same files under the same number. Answered
+    /// with `Complete` if it did; if part of that very send is waiting to be finished, `Accept`
+    /// (and the rest of it follows) when `rest`, or else `Decline(Partly)`; otherwise
+    /// `Decline(NotHere)`, or `Decline(Forgotten)` if it was sent longer ago than the receiver
+    /// keeps a record of. Nobody is asked about it unless the rest follows, and nothing is saved
+    /// twice. Versions before it close the connection, which leaves the sender not knowing.
+    Check {
+        offer: Offer,
+        rest: bool,
+        /// How long ago it was sent, in seconds (an age, not a time: the clocks may differ).
+        age: u64,
+    },
     /// `resume` lists files the receiver already holds part of: (entry index, bytes held).
     Accept {
         resume: Vec<(u32, u64)>,
@@ -305,6 +334,7 @@ impl Msg {
         match self {
             Msg::Hello(_) => kind::HELLO,
             Msg::Offer(_) => kind::OFFER,
+            Msg::Check { .. } => kind::CHECK,
             Msg::Accept { .. } => kind::ACCEPT,
             Msg::Decline(_) => kind::DECLINE,
             Msg::FileStart { .. } => kind::FILE_START,
@@ -328,7 +358,7 @@ impl Msg {
             Msg::Hello(h) => {
                 e.u16(h.version).str(&h.name).u8(h.kind.code()).u16(h.port);
             }
-            Msg::Offer(o) => {
+            Msg::Offer(o) | Msg::Check { offer: o, .. } => {
                 e.raw(&o.transfer).u32(o.entries.len() as u32);
                 for en in &o.entries {
                     let flags = match en.kind {
@@ -342,6 +372,9 @@ impl Msg {
                     if let Some(m) = en.modified {
                         e.i64(m);
                     }
+                }
+                if let Msg::Check { rest, age, .. } = self {
+                    e.u8(*rest as u8).u64(*age);
                 }
             }
             Msg::Accept { resume } => {
@@ -388,7 +421,7 @@ impl Msg {
                 let port = d.u16()?;
                 Msg::Hello(Hello { version, name, kind, port })
             }
-            kind::OFFER => {
+            kind::OFFER | kind::CHECK => {
                 let transfer = d.array::<16>()?;
                 let n = d.u32()? as usize;
                 // Each entry takes at least 9 bytes, which bounds n by the payload size too.
@@ -408,7 +441,17 @@ impl Msg {
                     let modified = if flags & 2 != 0 { Some(d.i64()?) } else { None };
                     entries.push(Entry { parent, name, kind, size, modified });
                 }
-                Msg::Offer(Offer { transfer, entries })
+                let offer = Offer { transfer, entries };
+                if kind == kind::CHECK {
+                    let rest = match d.u8()? {
+                        0 => false,
+                        1 => true,
+                        _ => return Err(WireError::BadValue("check")),
+                    };
+                    Msg::Check { offer, rest, age: d.u64()? }
+                } else {
+                    Msg::Offer(offer)
+                }
             }
             kind::ACCEPT => {
                 let n = d.u32()? as usize;
@@ -532,7 +575,13 @@ mod tests {
             ],
         }));
         round_trip(Msg::Accept { resume: vec![(1, 4096), (7, 1 << 40)] });
+        for rest in [false, true] {
+            round_trip(Msg::Check { offer: Offer { transfer: [3; 16], entries: vec![Entry { parent: ROOT, name: "a.txt".into(), kind: EntryKind::File, size: 5, modified: Some(1) }] }, rest, age: 86_400 });
+        }
+        round_trip(Msg::Decline(DeclineReason::Partly));
         round_trip(Msg::Decline(DeclineReason::NotPaired));
+        round_trip(Msg::Decline(DeclineReason::NotHere));
+        round_trip(Msg::Decline(DeclineReason::Forgotten));
         round_trip(Msg::FileStart { index: 3, offset: 99 });
         round_trip(Msg::FileEnd { sha256: [7; 32] });
         round_trip(Msg::Abort { reason: AbortReason::DiskFull, detail: "no space".into() });

@@ -15,6 +15,19 @@ export struct DeviceRow {
     // "192.168.1.20", "Last seen at 192.168.1.20", "Not seen on the network right now"
     detail: string,
     short-id: string,
+    // Something on its way there ("Sending · 42%"), or what happened to what's staged ("Sent").
+    status: string,
+    sending: bool,
+    // How far what's on its way there has got (0 to 1), or -1 before it's moving.
+    progress: float,
+    // The transfer on its way there, to cancel from the line, or -1.
+    transfer: int,
+    // How what's staged did there: 0 not sent (or on its way), 1 got there, 2 failed, 3 declined,
+    // 4 cancelled, 5 may have arrived (sent whole, never confirmed).
+    result: int,
+    // On its way: it has all gone across, and there's been no word back for a while. Cancel then
+    // reads "Stop waiting".
+    waiting: bool,
 }
 
 export struct TransferRow {
@@ -30,15 +43,47 @@ export struct TransferRow {
     moved: string,
     rate: string,
     left: string,
-    // Moving, but the connection dropped and it's trying again.
+    // Moving, but the connection dropped and it's trying again; or, all of it across, reaching
+    // the other device again to hear whether it got there.
     reconnecting: bool,
     // "Waiting for Desk PC to accept", "12.4 MB/s · about 2 min left", "Done · 2.1 GB"
     status: string,
+    // Over a moving one's bar: "Sending", "Receiving", "Saving on Desk PC…", "Saving…"
+    doing: string,
+    // Under its bar once it has all gone across: "All sent · too late to cancel"
+    note: string,
+    // Moving: 0 going across, 1 all across and being put in place, 2 all across and not confirmed
+    // for a while (Stop waiting), 3 still being put in place a minute on (Stop waiting too).
+    phase: int,
     // 0 preparing/connecting/waiting, 1 transferring, 2 done, 3 failed, 4 cancelled or declined
     state: int,
     can-cancel: bool,
+    // What stopping it says: "Cancel" while it moves; "Stop waiting" once it has all gone and
+    // there's been no word; "Stop checking" while it's asked whether it got there.
+    stop: string,
     can-retry: bool,
+    // What trying again does: 0 tries again, 1 checks whether it arrived ("Check"), 2 sends it
+    // afresh ("Send again": checked, and it isn't there).
+    again: int,
     can-open: bool,
+    // Files saved in a folder (not a web page) that can be shown there.
+    can-reveal: bool,
+    // Received files that can go on the clipboard, to paste into another app.
+    can-copy: bool,
+}
+
+// One file or folder in a request, or staged: "Holiday.mov", "2.1 GB"; "Photos", "120 files · 3 GB".
+export struct RequestLine {
+    name: string,
+    folder: bool,
+    detail: string,
+}
+
+export struct StagedLine {
+    name: string,
+    folder: bool,
+    // Empty until counted.
+    detail: string,
 }
 
 export struct RequestRow {
@@ -49,8 +94,9 @@ export struct RequestRow {
     title: string,
     // "3 files · 2.10 GB"
     detail: string,
-    // The first few file names, and how many more there are.
-    files: [string],
+    // Each top-level file and folder (none for one alone: the title is its name), and how many
+    // more there are past those listed.
+    items: [RequestLine],
     more: int,
     // "482 913": the sender shows the same while it waits. Also in halves, to show apart.
     code: string,
@@ -85,6 +131,8 @@ export struct ArrivalRow {
     // "920 MB of 1.4 GB" and "82 MB/s · 6 s left"
     moved: string,
     left: string,
+    // All of it is here and being put in place: too late to cancel.
+    finishing: bool,
     tiles: [Preview],
     // Files beyond the tiles, for a "+5" tile; 0 for none.
     more: int,
@@ -94,6 +142,17 @@ export struct ArrivalRow {
     place: string,
     // There are photos or videos that could go into the photo library.
     can-save: bool,
+    // What arrived can go onto the clipboard, has just been put there, or just couldn't be.
+    can-copy: bool,
+    copied: bool,
+    copy-failed: bool,
+    // It couldn't because the files aren't where they were saved any more (otherwise another
+    // app had the clipboard).
+    copy-gone: bool,
+    // Said under the card's buttons about the last copy: why it failed, or what it left out.
+    copy-why: string,
+    // Being read to go on the clipboard (a big photo takes a moment).
+    copying: bool,
     // In a stack of cards, which to keep when there isn't room for all: 0 first. Ones still
     // arriving come before finished ones, so a Cancel stays in view; the newest is always kept.
     keep: int,
@@ -105,9 +164,31 @@ export struct HistoryRow {
     peer: string,
     when: string,
     detail: string,
+    // How many files and how big ("3 files · 2.4 GB"), or "" (a web page): beside who it was
+    // with on a line that failed, whose detail says why.
+    size: string,
     ok: bool,
     incoming: bool,
     can-open: bool,
+    can-reveal: bool,
+    // Its files can go on the clipboard, to paste into a folder.
+    can-copy: bool,
+    // Sent, and it may have arrived (not confirmed): said in amber rather than red.
+    unsure: bool,
+    // What its button does, beside Open's place: 0 nothing, 1 asks the other device whether it
+    // arrived ("Check"), 2 sends it again as a new send ("Send again"), 3 tries the same send
+    // again ("Try again"), as in Transfers.
+    act: int,
+    // Its button waits: being asked about or sent right now, or its files out of reach for now.
+    busy: bool,
+    // What its button says: "Open", "Check", "Try again", "Send again", and while something's
+    // under way from it, "Stop checking" or "Cancel".
+    button: string,
+    // What's under way from it can be stopped ("Stop checking", "Cancel sending"), or "". It
+    // stays on the list till that's over.
+    stop: string,
+    // That transfer, followed in Transfers ("Show in Transfers"), or -1.
+    under-way: int,
 }
 
 export global App {
@@ -119,6 +200,8 @@ export global App {
     // The page, the count on the Transfers tab, the window's width or whether something covers
     // it changed: the system's tabs follow.
     callback chrome-changed();
+    // A page came into view (0 Send, 1 Transfers, 2 History, 3 Settings).
+    callback page-shown(int);
 
     in property <[DeviceRow]> devices;
     in property <[TransferRow]> transfers;
@@ -131,6 +214,8 @@ export global App {
     in property <string> device-name;
     in property <string> device-short-id;
     in property <string> device-id;
+    // What kind it is, as on a device's line (DeviceRow.kind).
+    in property <int> device-kind;
     // Where other devices can reach this one, or "" with no network.
     in property <string> device-address;
     in property <string> status-line;
@@ -140,17 +225,40 @@ export global App {
     in property <string> staged-title;
     // What's staged is a web page (from a phone's share sheet), not files.
     in property <bool> staged-link;
+    // The files and folders staged, for checking before sending ("3 files · 12 MB" for the
+    // whole lot is `staged-title`'s job).
+    in property <[StagedLine]> staged-items;
+    // How sending what's staged is going: "Sending to Desk PC", "Sent to Desk PC", or "".
+    in property <string> staged-sent;
+    // It got to every device it was sent to.
+    in property <bool> staged-done;
+    // It's still on its way to one of them.
+    in property <bool> staged-going;
     in property <bool> drop-hover;
 
     // Add a device by address.
     in-out property <bool> address-open;
+    // Closing the window would quit, and so stop a link shared: asked first. Keep Zipp open
+    // just puts this away; the other answer calls quit-anyway.
+    in-out property <bool> quit-ask;
+    callback quit-anyway();
+    // A request came in over a History line that had the keyboard (or its menu): the line, by
+    // its place, to go back to once the request has gone; and that moment.
+    callback history-interrupted(int);
+    callback resume-focus();
     in property <bool> address-busy;
     in property <string> address-error;
 
     // Zipp codes, as QR codes. `code-tab`: 0 add a device, 1 receive once, 2 share a link.
     in-out property <bool> code-open;
     in-out property <int> code-tab;
+    // The device it was opened for, from that device's menu ("Add to my devices…"), or "".
+    in-out property <string> code-for;
     in property <image> code-image;
+    // Receiving from nobody: the receive-once tab has no code, and says why.
+    in property <bool> code-blocked;
+    // Off every network: a code would say nowhere to find this device, so there isn't one.
+    in property <bool> code-offline;
     // "Works once · expires in 4:06", and how much of its life is left (1 to 0).
     in property <string> code-left;
     in property <float> code-fraction;
@@ -158,8 +266,24 @@ export global App {
     in property <bool> sharing;
     in property <image> share-image;
     in property <string> share-url;
+    // The networks the link can be opened on ("Wi-Fi · 192.168.1.20"), best first, and the one
+    // it's on: with more than one, another can be picked.
+    in property <[string]> share-networks;
+    in property <int> share-network;
+    // Moves on each time that list changes.
+    in property <int> share-networks-turn;
+    callback share-network-picked(string);
     in property <string> share-title;
     in property <string> share-detail;
+    // The network went, so the link can't be opened until it's back.
+    in property <bool> share-offline;
+    // What was picked is being looked through before its link is ready; and why the last try to
+    // share didn't work, said in the Share a link tab while it's open, or "".
+    in property <bool> share-preparing;
+    in property <string> share-problem;
+    // The last try at sharing didn't work: Try again shares the same files (share-again).
+    in property <bool> share-retry;
+    callback share-again();
     in property <bool> can-scan;
     // A code read off another device, waiting for a yes. `found-purpose`: 0 add a device, 1
     // send once. `found-detail`: "Windows PC · L7OR-NO4J".
@@ -184,11 +308,17 @@ export global App {
     callback arrival-reveal(int);
     callback arrival-save(int);
     callback arrival-share(int);
+    callback arrival-copy(int);
     // One preview, full size: (arrival, which of its heroes).
     callback arrival-show(int, int);
 
-    // A short message at the bottom of the window ("Device added").
+    // A short message at the bottom of the window ("Device added"), and whether it's about
+    // something that went wrong.
     in property <string> toast;
+    in property <bool> toast-problem;
+    // A problem that can be put right: its button ("Try again"), or empty.
+    in property <string> toast-action;
+    callback toast-act();
 
     // Settings.
     in-out property <string> set-name;
@@ -201,6 +331,7 @@ export global App {
     in-out property <bool> set-close-to-tray;
     in-out property <bool> set-launch-at-login;
     in-out property <bool> set-notifications;
+    in-out property <bool> set-previews;
     in-out property <bool> set-open-when-received;
     in property <string> version;
 
@@ -211,8 +342,15 @@ export global App {
     callback send-any(string);
     callback send-clipboard(string);
     callback send-staged(string);
-    // Pick files to send, then a device.
+    // Pick files (or a folder) to send, then a device.
     callback choose-files();
+    callback choose-folder();
+    // More files (or a folder) for what's staged, picked; and one of them taken out again.
+    callback add-staged();
+    callback add-staged-folder();
+    callback unstage(int);
+    // Ctrl+V: files copied in the file manager, staged.
+    callback paste();
     callback clear-staged();
     callback forget(string);
     callback refresh();
@@ -223,12 +361,59 @@ export global App {
     callback cancel(int);
     callback retry(int);
     callback open-transfer(int);
+    callback copy-transfer(int);
     callback reveal-transfer(int);
     callback dismiss-transfer(int);
     callback clear-finished();
     callback clear-history();
     callback open-history(int);
     callback reveal-history(int);
+    callback copy-history(int);
+    callback forget-history(int);
+    callback check-history(int);
+    callback resend-history(int);
+    callback stop-history(int);
+    // The close button on a message about a problem.
+    callback dismiss-toast();
+    // Add device closed before it finished: what it was looking up isn't added.
+    callback cancel-address();
+    // A line removed from the keyboard: the line that takes the focus next (-1 or "" for none).
+    // `removed-by-key` is set just before the removal, and the controller turns it into one of
+    // these once it knows what's left.
+    in-out property <bool> removed-by-key;
+    in-out property <int> focus-transfer: -1;
+    // A transfer in progress to bring into view in Transfers and pick out for a moment (shown
+    // from its line in History), or -1.
+    in-out property <int> show-transfer: -1;
+    // Shown from the keyboard: its button takes the keyboard there, with its ring (or the card,
+    // with nothing to press on it). Counted on once the card is in view, for it to take it.
+    in-out property <bool> show-keyed;
+    in-out property <int> show-focus;
+    in-out property <int> focus-history: -1;
+    in-out property <string> focus-device;
+    // Each list is one Tab stop, as a Windows list is: Tab goes to its current line (the one
+    // picked out last, or the first), and the arrow keys, Home and End move from there. The
+    // controller keeps these pointing at a line that's there.
+    in-out property <string> tab-device;
+    in-out property <int> tab-transfer: -1;
+    in-out property <int> tab-history: -1;
+    // Which list has the keyboard (0 devices, 1 transfers, 2 history, -1 none), and whether it came
+    // by the keyboard: a list rebuilt under it gives it back to the same line.
+    in-out property <int> list-focus: -1;
+    in-out property <bool> list-keyed;
+    // Up, Down, Home or End in a list, from one of its lines: `by` is -1 or 1, or -2 or 2 for
+    // the first or the last.
+    callback step-device(string, int);
+    callback step-transfer(int, int);
+    callback step-history(int, int);
+    // Letters typed on a History line (and the line): whether they were letters, to find a line by.
+    callback find-history(int, string) -> bool;
+    // A letter typed in a menu: the items' words in the order shown ("" for one not there or
+    // dimmed), the place of the one picked out (-1 for none), and the key. The place to go to,
+    // plus 1000 if it's the only one (picked then); -1 if none; -2 if the key isn't a letter.
+    callback menu-letter([string], int, string) -> int;
+    // Whether files are on the clipboard, for "Copied files" in a device's menu.
+    callback clipboard-has-files() -> bool;
     callback choose-download-dir();
     callback open-download-dir();
     callback settings-changed();
@@ -241,6 +426,10 @@ export global App {
     callback code-tab-changed(int);
     callback new-code();
     callback copy-code();
+    // How copying the code or link on show went, on its button for a moment ("Copied",
+    // "Couldn't copy"), and in full for a screen reader.
+    in property <string> copy-said;
+    in property <string> copy-spoken;
     // Once a second while a code shows, to count down (and renew it when it runs out).
     callback code-tick();
     callback share-staged();
@@ -250,5 +439,7 @@ export global App {
     // Read a code with the camera.
     callback scan();
     callback found-confirm();
+    // Sending once with nothing waiting to go: a folder, rather than files.
+    callback found-folder();
     callback found-cancel();
 }

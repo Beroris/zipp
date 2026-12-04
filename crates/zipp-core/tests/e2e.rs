@@ -281,12 +281,15 @@ fn declining_tells_the_sender() {
     let a = node("decline-a");
     let b = node("decline-b");
     let src = a.root.join("x.txt");
-    std::fs::write(&src, b"x").unwrap();
+    std::fs::write(&src, b"xyz").unwrap();
     let id = a.engine.send(b.addr(), vec![src]);
     let r = b.wait_incoming();
     b.engine.respond(r.id, false);
     assert_eq!(a.wait_final(id).state, TransferState::Declined(DeclineReason::Declined));
     assert!(!b.downloads.join("x.txt").exists());
+    // History keeps how big it was, not only how much went (none of it).
+    let h = &a.engine.history()[0];
+    assert_eq!((h.files, h.bytes, h.offered), (1, 0, Some(3)));
 }
 
 #[test]
@@ -438,6 +441,44 @@ fn sender_vanishing_mid_file_keeps_what_arrived() {
     assert!(why.contains("kept"), "{why}");
     assert_eq!(partial_names(&b.downloads).len(), 1);
     assert_eq!(kept_records(&b), 1);
+}
+
+#[test]
+fn asking_whether_a_send_arrived_never_sends_it_again() {
+    let b = node("check-b");
+    let port = b.engine.port();
+    let sender = Identity::generate().unwrap();
+    // Never here: said so at once, without asking anyone or making room for it.
+    assert_eq!(raw::check_as(port, &sender, "never.bin", 1 << 20, None, true), Some(Msg::Decline(DeclineReason::NotHere)));
+    // Sent longer ago than what arrived is remembered: it can't be said.
+    assert_eq!(raw::check_aged(port, &sender, "never.bin", 1 << 20, None, true, 8 * 24 * 60 * 60), Some(Msg::Decline(DeclineReason::Forgotten)));
+    assert!(b.events.try_iter().all(|e| !matches!(e, Event::Incoming(_))), "nobody was asked");
+    assert!(partial_names(&b.downloads).is_empty());
+
+    // Part of it here: the rest may follow.
+    let id = sender.clone();
+    let client = std::thread::spawn(move || raw::vanish_after(port, &id, "part.bin", 1 << 20, None, &[7u8; 300_000]));
+    let r = b.wait_incoming();
+    b.engine.respond(r.id, true);
+    client.join().unwrap();
+    assert!(matches!(b.wait_final(r.id).state, TransferState::Failed(_)));
+    // Asked without the rest to follow (the files changed since): said, and what's here kept.
+    assert_eq!(raw::check_as(port, &sender, "part.bin", 1 << 20, None, false), Some(Msg::Decline(DeclineReason::Partly)));
+    assert_eq!(kept_records(&b), 1);
+    let answer = raw::check_as(port, &sender, "part.bin", 1 << 20, None, true);
+    assert!(matches!(&answer, Some(Msg::Accept { resume }) if resume.len() == 1 && resume[0].0 == 0 && resume[0].1 > 0), "{answer:?}");
+    // From another device, the same names are no record of anything.
+    assert_eq!(raw::check_as(port, &Identity::generate().unwrap(), "part.bin", 1 << 20, None, true), Some(Msg::Decline(DeclineReason::NotHere)));
+
+    // On record, but gone from the disk (deleted, or put in place as the device stopped): it
+    // can't be said, rather than "not here", and nothing is sent again from the start.
+    std::thread::sleep(Duration::from_millis(500));
+    for name in partial_names(&b.downloads) {
+        std::fs::remove_file(b.downloads.join(name)).unwrap();
+    }
+    assert_eq!(raw::check_as(port, &sender, "part.bin", 1 << 20, None, false), Some(Msg::Decline(DeclineReason::Forgotten)));
+    assert_eq!(raw::check_as(port, &sender, "part.bin", 1 << 20, None, true), Some(Msg::Decline(DeclineReason::Forgotten)));
+    assert!(b.events.try_iter().all(|e| !matches!(e, Event::Incoming(_))), "nobody was asked");
 }
 
 #[test]
@@ -718,7 +759,7 @@ fn a_sender_marked_as_mine_sends_without_asking() {
     assert!(b.downloads.join("x (2).txt").exists());
 
     // Until it's no longer marked as B's.
-    b.engine.forget(a.engine.id());
+    b.engine.forget(a.engine.id()).unwrap();
     let id = a.engine.send(Target::Device(b.engine.id()), vec![src]);
     let r = b.wait_incoming();
     assert!(!r.trusted);
@@ -759,14 +800,14 @@ fn my_devices_only_refuses_everyone_else() {
     // Open to everyone for a moment to mark A as B's own, then back.
     let mut s = b.engine.settings();
     s.receive_mode = ReceiveMode::Everyone;
-    b.engine.update_settings(s.clone());
+    b.engine.update_settings(s.clone()).unwrap();
     let id = a.engine.send(b.addr(), vec![src.clone()]);
     let r = b.wait_incoming();
     b.engine.accept_as_mine(r.id);
     assert_eq!(a.wait_final(id).state, TransferState::Done);
     b.wait_any_final();
     s.receive_mode = ReceiveMode::MineOnly;
-    b.engine.update_settings(s);
+    b.engine.update_settings(s).unwrap();
     let id = a.engine.send(Target::Device(b.engine.id()), vec![src]);
     assert_eq!(a.wait_final(id).state, TransferState::Done);
     b.wait_any_final();
@@ -894,6 +935,26 @@ mod raw {
     /// Offers a file as `id` and returns the answer.
     pub fn offer_as(port: u16, id: &Identity, name: &str, size: u64, modified: Option<i64>) -> Option<Msg> {
         run(async { offered(port, id, name, size, modified).await.1 })
+    }
+
+    /// Asks, as `id`, only whether one file sent as [`offered`] sends it got there, and whether
+    /// the rest may follow; returns the answer.
+    pub fn check_as(port: u16, id: &Identity, name: &str, size: u64, modified: Option<i64>, rest: bool) -> Option<Msg> {
+        check_aged(port, id, name, size, modified, rest, 60)
+    }
+
+    /// The same, about one sent `age` seconds ago.
+    pub fn check_aged(port: u16, id: &Identity, name: &str, size: u64, modified: Option<i64>, rest: bool, age: u64) -> Option<Msg> {
+        run(async {
+            let cfg = zipp_core::tls::client_config(id, None).unwrap();
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
+            send(&mut tls, &Msg::Hello(Hello { version: zipp_core::PROTOCOL_VERSION, name: "Raw".into(), kind: DeviceKind::Laptop, port: 1 })).await;
+            assert!(matches!(recv(&mut tls).await, Some(Msg::Hello(_))));
+            let entry = Entry { parent: ROOT, name: name.into(), kind: EntryKind::File, size, modified };
+            send(&mut tls, &Msg::Check { offer: Offer { transfer: [1; 16], entries: vec![entry] }, rest, age }).await;
+            recv(&mut tls).await
+        })
     }
 
     /// Offers a file as `id`, sends `head` from its start and drops the connection.
@@ -1048,25 +1109,34 @@ fn scanning_a_code_makes_each_one_the_others() {
     let link = code(&b, Purpose::Pair);
     a.engine.pair(link.clone());
     let peer = a.wait("paired", |e| match e {
-        Event::Paired(r) => Some(r.clone()),
+        Event::Paired { result: r, .. } => Some(r.clone()),
         _ => None,
     });
     assert_eq!(peer.expect("paired").id, b.engine.id());
     let used = b.wait("code used", |e| match e {
-        Event::CodeUsed { purpose, peer } => Some((*purpose, peer.id)),
+        Event::CodeUsed { purpose, peer, .. } => Some((*purpose, peer.id)),
         _ => None,
     });
     assert_eq!(used, (Purpose::Pair, a.engine.id()));
     assert!(a.engine.trusted().iter().any(|t| t.id == b.engine.id()));
     assert!(b.engine.trusted().iter().any(|t| t.id == a.engine.id()));
 
-    // Spent: a second go is turned away.
-    a.engine.pair(link);
+    // Spent: the device that used it hears the same yes again for a while (as if its first
+    // answer had been lost), and any other device is turned away.
+    a.engine.pair(link.clone());
     let again = a.wait("paired again", |e| match e {
-        Event::Paired(r) => Some(r.clone()),
+        Event::Paired { result: r, .. } => Some(r.clone()),
         _ => None,
     });
-    assert!(again.is_err());
+    assert_eq!(again.expect("the same yes").id, b.engine.id());
+    let c = node("pair-c");
+    c.engine.pair(link);
+    let other = c.wait("paired by another", |e| match e {
+        Event::Paired { result: r, .. } => Some(r.clone()),
+        _ => None,
+    });
+    assert!(other.is_err());
+    assert!(!b.engine.trusted().iter().any(|t| t.id == c.engine.id()));
 
     // Each now sends to the other without asking.
     let src = b.root.join("x.txt");
@@ -1083,11 +1153,11 @@ fn a_wrong_or_hidden_code_pairs_nothing() {
     let mut link = code(&b, Purpose::Pair);
     link.secret[0] ^= 1;
     a.engine.pair(link.clone());
-    assert!(a.wait("paired", |e| if let Event::Paired(r) = e { Some(r.clone()) } else { None }).is_err());
+    assert!(a.wait("paired", |e| if let Event::Paired { result: r, .. } = e { Some(r.clone()) } else { None }).is_err());
     link.secret[0] ^= 1;
     b.engine.hide_code(Purpose::Pair);
     a.engine.pair(link);
-    assert!(a.wait("paired", |e| if let Event::Paired(r) = e { Some(r.clone()) } else { None }).is_err());
+    assert!(a.wait("paired", |e| if let Event::Paired { result: r, .. } = e { Some(r.clone()) } else { None }).is_err());
     assert!(a.engine.trusted().is_empty() && b.engine.trusted().is_empty());
 }
 
@@ -1096,7 +1166,7 @@ fn a_receive_once_code_lets_one_transfer_in_without_asking() {
     use zipp_core::code::Purpose;
     let a = node("oncecode-a");
     // Even a device that takes nothing from strangers.
-    let b = node_with("oncecode-b", Settings { receive_mode: ReceiveMode::Off, ..Default::default() }, None);
+    let b = node_with("oncecode-b", Settings { receive_mode: ReceiveMode::MineOnly, ..Default::default() }, None);
     let link = code(&b, Purpose::Once);
     let src = a.root.join("photo.jpg");
     write_pattern(&src, 200_000, 3);
@@ -1113,7 +1183,43 @@ fn a_receive_once_code_lets_one_transfer_in_without_asking() {
 
     // Used up: the same code again is refused like any stranger.
     let id = a.engine.send_invited(&link, vec![src]);
+    assert_eq!(a.wait_final(id).state, TransferState::Declined(DeclineReason::NotPaired));
+}
+
+#[test]
+fn receiving_from_nobody_means_nobody_even_with_a_code() {
+    use zipp_core::code::Purpose;
+    let a = node("nobody-a");
+    let b = node("nobody-b");
+    let src = a.root.join("photo.jpg");
+    write_pattern(&src, 10_000, 4);
+    // A code on show when receiving is turned off stops working there and then.
+    let link = code(&b, Purpose::Once);
+    let mut s = b.engine.settings();
+    s.receive_mode = ReceiveMode::Off;
+    b.engine.change_settings(s);
+    let id = a.engine.send_invited(&link, vec![src.clone()]);
     assert_eq!(a.wait_final(id).state, TransferState::Declined(DeclineReason::Declined));
+    // And one shown while it's off lets nothing in either.
+    let link = code(&b, Purpose::Once);
+    let id = a.engine.send_invited(&link, vec![src]);
+    assert_eq!(a.wait_final(id).state, TransferState::Declined(DeclineReason::Declined));
+    assert!(!b.downloads.join("photo.jpg").exists());
+}
+
+#[test]
+fn turning_receiving_off_turns_down_a_request_still_waiting() {
+    let a = node("narrow-a");
+    let b = node("narrow-b");
+    let src = a.root.join("notes.txt");
+    std::fs::write(&src, b"notes").unwrap();
+    let id = a.engine.send(b.addr(), vec![src]);
+    b.wait_incoming();
+    let mut s = b.engine.settings();
+    s.receive_mode = ReceiveMode::Off;
+    b.engine.change_settings(s);
+    assert_eq!(a.wait_final(id).state, TransferState::Declined(DeclineReason::Declined));
+    assert!(!b.downloads.join("notes.txt").exists());
 }
 
 /// A plain HTTP GET over loopback: status line and body.
@@ -1167,7 +1273,7 @@ fn a_shared_link_serves_its_files_and_a_zip() {
     assert_eq!(&zip[at..at + one.len()], &one[..]);
 
     let n = a.wait("downloads", |e| match e {
-        Event::Downloaded { count } if *count >= 2 => Some(*count),
+        Event::Downloaded { count, .. } if *count >= 2 => Some(*count),
         _ => None,
     });
     assert_eq!(n, 2);
@@ -1222,6 +1328,29 @@ fn a_shared_link_shows_previews_of_photos() {
     assert!(http_get(port, &format!("/{token}/p/{other}")).0.starts_with("HTTP/1.1 404"));
     a.engine.stop_sharing();
     assert!(!info.previews.wanted(), "nothing to make previews for once sharing stops");
+}
+
+#[test]
+fn stopping_a_share_cuts_off_downloads_under_way() {
+    use std::io::{Read, Write};
+    let a = node("share-stop");
+    let big = a.root.join("big.bin");
+    // Far more than the connection's buffers hold, so the download is still going when sharing
+    // stops.
+    let size: u64 = 48 << 20;
+    write_pattern(&big, size, 5);
+    let info = a.engine.share(std::slice::from_ref(&big)).unwrap();
+    let token = info.url.rsplit('/').next().unwrap().to_owned();
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", a.engine.port())).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
+    write!(s, "GET /{token}/f/0 HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut first = vec![0u8; 64 * 1024];
+    s.read_exact(&mut first).unwrap();
+    a.engine.stop_sharing();
+    let mut rest = Vec::new();
+    // Ended by the other side, either closed or reset.
+    let _ = s.read_to_end(&mut rest);
+    assert!(((first.len() + rest.len()) as u64) < size, "the download carried on after sharing stopped");
 }
 
 fn crc32(data: &[u8]) -> u32 {

@@ -8,6 +8,7 @@
 //! - `--profile <name>`: a separate copy with its own settings and identity, for testing.
 //! - Any other arguments are files or folders to send: the window opens with them ready.
 
+mod drop;
 mod host;
 mod secret;
 mod shell;
@@ -20,7 +21,7 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1D
 use windows::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::core::PCWSTR;
 use zipp_core::engine::{Config, Engine};
-use zipp_core::store::{self, Settings};
+use zipp_core::store;
 
 struct Args {
     background: bool,
@@ -139,7 +140,8 @@ fn start(args: Args) -> Result<(), String> {
     let data_dir = util::data_dir();
     log_panics(data_dir.clone());
     let (identity, _) = secret::load_or_create(&data_dir)?;
-    let mut settings: Settings = store::load(&data_dir.join("settings.json"));
+    // A settings file that's there but can't be read starts Zipp with receiving off, and says so.
+    let (mut settings, damaged) = store::load_settings(&data_dir.join("settings.json"));
     settings.clamp();
     // The installer can switch this on too, so the Run key is the truth.
     settings.launch_at_login = util::RegKey::open(windows::Win32::System::Registry::HKEY_CURRENT_USER, util::RUN_KEY, windows::Win32::System::Registry::KEY_READ)
@@ -150,6 +152,9 @@ fn start(args: Args) -> Result<(), String> {
     let cfg = Config { identity, settings, default_name: util::computer_name(), kind: util::device_kind(), default_download_dir: util::downloads_dir(), data_dir, discovery: true };
     let engine = Engine::start(cfg, |e| host::post(host::Action::Engine(Box::new(e)))).map_err(|e| e.to_string())?;
     let ctrl = zipp_ui::Controller::new(engine, Box::new(shell::WinShell));
+    if let Some(text) = damaged {
+        ctrl.warn(&text);
+    }
     let first = if !args.paths.is_empty() {
         Some(host::Action::Stage(args.paths))
     } else if args.background {

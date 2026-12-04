@@ -1,13 +1,97 @@
-import { Theme, Icons } from "theme.slint";
+import { Theme, Icons, Modal } from "theme.slint";
 import { App } from "state.slint";
-import { Icon, Button, IconButton, Card, Toggle, Segmented, SettingRow, StackedRow, Divider, TextField, Caps } from "widgets.slint";
+import { Icon, Button, IconButton, Card, SettingToggle, Segmented, SettingRow, StackedRow, Divider, TextField, Confirm, Panel, FocusRing } from "widgets.slint";
 import { ScrollView } from "table.slint";
+import { ReceiveChoices } from "send.slint";
 
-// A panel of settings under a small heading, the rows split by hairlines.
+// Who may send here, as Windows Settings offers a choice of a few: a drop-down at the end of the
+// row, the same width whichever is chosen, so the row stays on one line at any width. Its menu is
+// the one the sidebar opens, with the same icons.
+component ReceivePick inherits Rectangle {
+    property <bool> keyed;
+    property <bool> by-key;
+    property <int> mode: App.set-receive-mode;
+    width: 168px;
+    height: Theme.row;
+    border-radius: Theme.radius-control;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : Theme.control;
+    border-width: 1px;
+    border-color: Theme.edge;
+    accessible-role: combobox;
+    accessible-label: "Receive from";
+    accessible-value: root.mode == 0 ? "Everyone" : root.mode == 1 ? "My devices" : "Nobody";
+    accessible-action-default => { if Modal.open { return; } root.by-key = true; menu.show(); }
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 8px;
+        Icon { d: root.mode == 0 ? Icons.tray-down : root.mode == 1 ? Icons.shield-check : Icons.blocked; size: 15px; color: Theme.control-secondary; y: (parent.height - self.height) / 2; }
+        Text { text: root.accessible-value; color: ta.has-hover || ta.pressed ? Theme.text : Theme.control-text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Icon { d: Icons.chevron-down; size: 14px; color: Theme.control-secondary; y: (parent.height - self.height) / 2; }
+    }
+    ta := TouchArea {
+        enabled: !Modal.open;
+        clicked => { root.by-key = false; menu.show(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: !Modal.open;
+        // Back from its menu by the keyboard, the ring stays.
+        focus-gained(r) => {
+            root.keyed = r == FocusReason.tab-navigation || ((r == FocusReason.programmatic || r == FocusReason.window-activation) && root.keyed);
+            if r == FocusReason.tab-navigation { Modal.keyed-at(root.absolute-position.y, root.height); }
+        }
+        key-pressed(e) => {
+            if !self.enabled { return reject; }
+            if e.text == Key.Return || e.text == " " || e.text == Key.DownArrow {
+                root.by-key = true;
+                menu.show();
+                return accept;
+            }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed && !Modal.open; border-radius: root.border-radius + 3px; x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px; }
+    // Under it, from its left edge, as a drop-down list opens.
+    menu := PopupWindow {
+        // A request coming in goes over everything, and a menu left open would sit over it, still
+        // taking clicks: it closes.
+        property <int> asks: App.requests.length;
+        changed asks => { if self.asks > 0 { menu.close(); } }
+        x: 0px;
+        y: root.height + 4px;
+        width: root.width;
+        close-policy: close-on-click-outside;
+        Panel {
+            border-radius: Theme.radius-menu;
+            menu: true;
+            ReceiveChoices {
+                titled: false;
+                by-key: root.by-key;
+                picked => {
+                    menu.close();
+                    if root.by-key { fs.focus(); }
+                }
+                dismissed => {
+                    menu.close();
+                    fs.focus();
+                }
+            }
+        }
+    }
+}
+
+// A panel of settings under its heading, the rows split by hairlines. The heading is in the
+// text's own colour, a little heavier than a setting's name, as Windows' Settings marks its
+// groups, so it still stands out as the page scrolls.
 component Group inherits VerticalLayout {
     in property <string> title;
     spacing: 8px;
-    Caps { text: root.title; padding-left: 2px; }
+    HorizontalLayout {
+        padding-left: 2px;
+        Text { text: root.title; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+    }
     Card {
         height: lay.preferred-height;
         lay := VerticalLayout {
@@ -20,8 +104,28 @@ component Group inherits VerticalLayout {
 
 export component SettingsPage inherits Rectangle {
     property <bool> compact: Theme.touch || self.width < 560px;
-    property <string> receive-text: App.set-receive-mode == 0 ? "Any nearby device can ask. You approve each transfer, except from your own devices." : App.set-receive-mode == 1 ? "Only your own devices can send. To add one, choose Everyone, send from it, and turn on \"Mark as mine\"." : "Nobody can send to this device.";
-    ScrollView {
+    property <string> receive-text: App.set-receive-mode == 0 ? "Any nearby device can ask. You approve each transfer, except from your own devices." : App.set-receive-mode == 1 ? "Only your own devices can send, and anyone you show a Receive once code. Add your others with Show code on the Send page." : "Nobody can send to this device, not even with a code.";
+    // A control taking the keyboard comes into view, with a little room round it: the whole
+    // settings line it's on, which widens what's asked for first, so this waits a moment.
+    property <int> keyed: Modal.keyed;
+    property <bool> scroll-due;
+    changed keyed => { root.scroll-due = true; }
+    Timer {
+        interval: 1ms;
+        running: root.scroll-due;
+        triggered => { root.scroll-due = false; root.into-view(); }
+    }
+    function into-view() {
+        let top = sv.absolute-position.y;
+        let y = Modal.keyed-y - 12px;
+        let h = Modal.keyed-h + 24px;
+        if y < top {
+            sv.content-y = Math.min(0px, sv.content-y + (top - y));
+        } else if y + h > top + sv.visible-height {
+            sv.content-y = Math.max(sv.visible-height - sv.content-height, sv.content-y - (y + h - top - sv.visible-height));
+        }
+    }
+    sv := ScrollView {
         VerticalLayout {
             padding-left: Theme.gutter;
             padding-right: Theme.gutter;
@@ -35,62 +139,17 @@ export component SettingsPage inherits Rectangle {
                 Text { text: "Changes are saved as you make them."; color: Theme.secondary; font-size: 12.5px; }
             }
 
-            Group {
-                title: "This device";
-                if !root.compact: SettingRow {
-                    title: "Name";
-                    description: "What other devices see.";
-                    TextField {
-                        width: 220px;
-                        text <=> App.set-name;
-                        placeholder: App.device-name;
-                        committed => { App.settings-changed(); }
-                    }
-                }
-                if root.compact: StackedRow {
-                    title: "Name";
-                    description: "What other devices see.";
-                    TextField {
-                        text <=> App.set-name;
-                        placeholder: App.device-name;
-                        committed => { App.settings-changed(); }
-                    }
-                }
-                Divider { }
-                SettingRow {
-                    title: "Device ID";
-                    description: "Unique to this device. No other device can use it.";
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text { text: App.device-short-id; color: Theme.text; font-size: Theme.body; font-weight: 500; vertical-alignment: center; }
-                        IconButton { icon: Icons.clipboard; tip: "Copy the full ID"; clicked => { App.copy-id(); } }
-                    }
-                }
-                Divider { }
-                SettingRow {
-                    title: "Address";
-                    description: App.device-address != "" ? (Theme.touch ? "For \"Add by address\"" : "For \"Add device\"") + " on a device that doesn't find this one." : "Not connected to a network.";
-                    if App.device-address != "": HorizontalLayout {
-                        spacing: 6px;
-                        Text { text: App.device-address; color: Theme.text; font-size: Theme.body; font-weight: 500; vertical-alignment: center; }
-                        IconButton { icon: Icons.clipboard; tip: "Copy the address"; clicked => { App.copy-address(); } }
-                    }
-                }
-            }
-
+            // Who can send comes first: it's what people come here to change.
             Group {
                 title: "Receiving";
-                if !root.compact: SettingRow {
+                // A drop-down on a computer, as Windows Settings has; a phone keeps the
+                // segments, where a tap shows every choice at once.
+                if !Theme.touch: SettingRow {
                     title: "Receive from";
                     description: root.receive-text;
-                    Segmented {
-                        options: ["Everyone", "My devices", "Nobody"];
-                        selected <=> App.set-receive-mode;
-                        label: "Receive from";
-                        changed => { App.settings-changed(); }
-                    }
+                    ReceivePick { }
                 }
-                if root.compact: StackedRow {
+                if Theme.touch: StackedRow {
                     title: "Receive from";
                     description: root.receive-text;
                     Segmented {
@@ -104,7 +163,7 @@ export component SettingsPage inherits Rectangle {
                 SettingRow {
                     title: "Visible to nearby devices";
                     description: "When off, other devices can't find this one, but your own devices that know its address can still send.";
-                    Toggle { checked <=> App.set-visible; label: "Visible to nearby devices"; toggled => { App.settings-changed(); } }
+                    SettingToggle { checked <=> App.set-visible; label: "Visible to nearby devices"; toggled => { App.settings-changed(); } }
                 }
                 Divider { }
                 SettingRow {
@@ -113,14 +172,60 @@ export component SettingsPage inherits Rectangle {
                     description: Theme.touch ? "Zipp's folder in the Files app." : App.set-download-dir;
                     HorizontalLayout {
                         spacing: 6px;
-                        IconButton { icon: Icons.open; tip: "Open the folder"; clicked => { App.open-download-dir(); } }
+                        // Rimmed like Change beside it, so it reads as a button and not a picture.
+                        IconButton { icon: Icons.folder; tip: "Open the folder"; outlined: true; ink: Theme.text; size: Theme.row; y: (parent.height - self.height) / 2; clicked => { App.open-download-dir(); } }
                         if !Theme.touch: Button { text: "Change"; clicked => { App.choose-download-dir(); } }
                     }
                 }
                 if !Theme.touch: Divider { }
                 if !Theme.touch: SettingRow {
                     title: "Open the folder when files arrive";
-                    Toggle { checked <=> App.set-open-when-received; label: "Open the folder when files arrive"; toggled => { App.settings-changed(); } }
+                    SettingToggle { checked <=> App.set-open-when-received; label: "Open the folder when files arrive"; toggled => { App.settings-changed(); } }
+                }
+            }
+
+            Group {
+                title: "This device";
+                if !root.compact: SettingRow {
+                    title: "Name";
+                    description: "What other devices see.";
+                    TextField {
+                        width: 220px;
+                        text <=> App.set-name;
+                        label: "Device name";
+                        placeholder: App.device-name;
+                        committed => { App.settings-changed(); }
+                    }
+                }
+                if root.compact: StackedRow {
+                    title: "Name";
+                    description: "What other devices see.";
+                    TextField {
+                        text <=> App.set-name;
+                        label: "Device name";
+                        placeholder: App.device-name;
+                        committed => { App.settings-changed(); }
+                    }
+                }
+                Divider { }
+                SettingRow {
+                    title: "Device ID";
+                    description: "Unique to this device. No other device can use it.";
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: App.device-short-id; color: Theme.text; font-size: Theme.body; font-weight: 500; vertical-alignment: center; }
+                        IconButton { icon: Icons.copy; tip: "Copy the full ID"; clicked => { App.copy-id(); } }
+                    }
+                }
+                Divider { }
+                SettingRow {
+                    title: "Address";
+                    description: App.device-address != "" ? (Theme.touch ? "For \"Add by address\"" : "For \"Add device\"") + " on a device that doesn't find this one." : "Not connected to a network.";
+                    if App.device-address != "": HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: App.device-address; color: Theme.text; font-size: Theme.body; font-weight: 500; vertical-alignment: center; }
+                        IconButton { icon: Icons.copy; tip: "Copy the address"; clicked => { App.copy-address(); } }
+                    }
                 }
             }
 
@@ -130,19 +235,28 @@ export component SettingsPage inherits Rectangle {
                 if App.has-tray: SettingRow {
                     title: "Keep receiving when the window is closed";
                     description: "Zipp stays in the notification area, using almost nothing until something arrives.";
-                    Toggle { checked <=> App.set-close-to-tray; label: "Keep receiving when the window is closed"; toggled => { App.settings-changed(); } }
+                    SettingToggle { checked <=> App.set-close-to-tray; label: "Keep receiving when the window is closed"; toggled => { App.settings-changed(); } }
                 }
                 if App.has-tray: Divider { }
                 if App.has-tray: SettingRow {
                     title: "Start when you sign in";
                     description: "Starts in the notification area, without opening the window.";
-                    Toggle { checked <=> App.set-launch-at-login; label: "Start when you sign in"; toggled => { App.settings-changed(); } }
+                    SettingToggle { checked <=> App.set-launch-at-login; label: "Start when you sign in"; toggled => { App.settings-changed(); } }
                 }
                 if App.has-tray: Divider { }
                 SettingRow {
+                    title: "Preview what arrives";
+                    description: "A card in the corner with what arrived, to open, copy or drag into another app.";
+                    SettingToggle { checked <=> App.set-previews; label: "Preview what arrives"; toggled => { App.settings-changed(); } }
+                }
+                Divider { }
+                // With the card on, the card is how arrivals are told.
+                SettingRow {
                     title: "Notifications";
-                    description: "Tell me when someone wants to send, and when files arrive.";
-                    Toggle { checked <=> App.set-notifications; label: "Notifications"; toggled => { App.settings-changed(); } }
+                    description: App.set-previews
+                        ? "When something doesn't arrive. Requests to send you something always show."
+                        : "When files arrive, or don't. Requests to send you something always show.";
+                    SettingToggle { checked <=> App.set-notifications; label: "Notifications"; toggled => { App.settings-changed(); } }
                 }
             }
 
@@ -151,7 +265,32 @@ export component SettingsPage inherits Rectangle {
                 SettingRow {
                     title: "Keep a history";
                     description: "Names, sizes and devices of past transfers. Turning it off clears it.";
-                    Toggle { checked <=> App.set-keep-history; label: "Keep a history"; toggled => { App.settings-changed(); } }
+                    // Turning it off deletes what's kept, so that asks first.
+                    kh := SettingToggle {
+                        checked <=> App.set-keep-history;
+                        label: "Keep a history";
+                        toggled(on) => {
+                            if on {
+                                App.settings-changed();
+                            } else {
+                                App.set-keep-history = true;
+                                ask-history.show();
+                            }
+                        }
+                    }
+                    ask-history := Confirm {
+                        x: kh.width - self.width;
+                        y: kh.height + 8px;
+                        title: "Stop keeping a history?";
+                        text: "This also deletes the list of past transfers on this device. The files themselves aren't touched.";
+                        action: "Turn off and delete";
+                        keyed: kh.key-focused;
+                        confirmed => {
+                            App.set-keep-history = false;
+                            App.settings-changed();
+                        }
+                        closed => { kh.focus(); }
+                    }
                 }
             }
 

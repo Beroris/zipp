@@ -78,6 +78,21 @@ pub fn free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// Marks a received file as from another computer, as a browser marks a download (Windows'
+/// "Mark of the Web"): Office opens it in Protected View, and SmartScreen checks a program
+/// before it runs. Best effort: a drive that keeps no such marks (FAT, exFAT) just goes without.
+/// Nothing to do elsewhere.
+pub fn mark_from_elsewhere(path: &Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(Path::new(&stream), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
 /// An absolute path as a NUL-terminated wide string, with the `\\?\` prefix so paths longer
 /// than 260 characters work.
 #[cfg(windows)]
@@ -126,6 +141,23 @@ mod tests {
         std::fs::remove_file(&b).unwrap();
         rename_no_replace(&a, &b).unwrap();
         assert_eq!(std::fs::read(&b).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn marks_what_came_from_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("zipp-motw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("report.docx.zipp-part");
+        std::fs::write(&f, b"x").unwrap();
+        mark_from_elsewhere(&f);
+        // Moved into place, the mark goes with it.
+        let placed = dir.join("report.docx");
+        rename_no_replace(&f, &placed).unwrap();
+        let mut stream = placed.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        assert_eq!(std::fs::read_to_string(Path::new(&stream)).unwrap(), "[ZoneTransfer]\r\nZoneId=3\r\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -180,9 +180,11 @@ impl Bridge {
             },
             Event::Listening { port } => json!({ "e": "listening", "port": port }),
             Event::ListenFailed(why) => json!({ "e": "problem", "text": why }),
-            Event::CodeUsed { purpose, peer } => json!({ "e": "code_used", "purpose": purpose_word(purpose), "name": peer.name }),
-            Event::Paired(Ok(peer)) => json!({ "e": "paired", "ok": true, "name": peer.name }),
-            Event::Paired(Err(why)) => json!({ "e": "paired", "ok": false, "error": why }),
+            Event::DiscoveryFailed(why) => json!({ "e": "problem", "text": format!("Other devices can't find this one: {why}") }),
+            Event::NotSaved(text, _) => json!({ "e": "problem", "text": text }),
+            Event::CodeUsed { purpose, peer, .. } => json!({ "e": "code_used", "purpose": purpose_word(purpose), "name": peer.name }),
+            Event::Paired { result: Ok(peer), .. } => json!({ "e": "paired", "ok": true, "name": peer.name }),
+            Event::Paired { result: Err(why), .. } => json!({ "e": "paired", "ok": false, "error": why }),
             Event::Downloaded { .. } => return None,
             Event::Landed { id, paths } => json!({ "e": "landed", "id": id, "paths": paths.iter().map(|p| text(p)).collect::<Vec<_>>() }),
             Event::Placed { id, moves } => {
@@ -240,11 +242,11 @@ impl Bridge {
                 done
             }
             "forget" => {
-                e.forget(DeviceId::parse(word("id")).ok_or("Which device?")?);
+                e.forget(DeviceId::parse(word("id")).ok_or("Which device?")?)?;
                 done
             }
             "clear_history" => {
-                e.clear_history();
+                e.clear_history()?;
                 done
             }
             "set" => {
@@ -267,7 +269,7 @@ impl Bridge {
                 if let Some(on) = v["keep_history"].as_bool() {
                     s.keep_history = on;
                 }
-                e.update_settings(s);
+                e.update_settings(s)?;
                 json!({ "me": self.me() })
             }
             "wake" => {

@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use zipp_ui::{NoticeKind, Rgb, Shell};
+use zipp_ui::{CopyResult, NoticeKind, Rgb, Shell};
 
 use crate::os;
 
@@ -20,7 +20,7 @@ impl Shell for DesktopShell {
         rfd::FileDialog::new().set_title(title).pick_folder()
     }
 
-    fn clipboard_files(&self) -> Vec<PathBuf> {
+    fn clipboard_files(&self, _expect: Option<u32>) -> Result<Vec<PathBuf>, CopyResult> {
         // Files copied in Finder or a Linux file manager arrive as file:// URLs.
         #[cfg(target_os = "macos")]
         let text = os::output(
@@ -44,28 +44,28 @@ impl Shell for DesktopShell {
         );
         #[cfg(not(target_os = "macos"))]
         let text = os::output("wl-paste", &["--type", "text/uri-list"]).or_else(|| os::output("xclip", &["-selection", "clipboard", "-t", "text/uri-list", "-o"]));
-        text.map(|t| t.lines().filter_map(path_from_line).filter(|p| p.exists()).collect()).unwrap_or_default()
+        Ok(text.map(|t| t.lines().filter_map(path_from_line).filter(|p| p.exists()).collect()).unwrap_or_default())
     }
 
-    fn copy_text(&self, text: &str) {
+    fn copy_text(&self, text: &str, _expect: Option<u32>) -> CopyResult {
         let tools: &[(&str, &[&str])] =
             if cfg!(target_os = "macos") { &[("pbcopy", &[])] } else { &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])] };
         for (cmd, args) in tools {
             if let Ok(mut child) = Command::new(cmd).args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                if let Some(mut input) = child.stdin.take() {
-                    let _ = input.write_all(text.as_bytes());
-                }
+                // Dropped after writing, so the tool sees the end of the text.
+                let written = child.stdin.take().is_some_and(|mut input| input.write_all(text.as_bytes()).is_ok());
                 // wl-copy and xclip stay running to serve the clipboard; don't wait for them.
                 std::thread::spawn(move || child.wait());
-                return;
+                return if written { CopyResult::Copied } else { CopyResult::Failed };
             }
         }
+        CopyResult::Failed
     }
 
-    fn reveal(&self, path: &Path) {
+    fn reveal(&self, path: &Path) -> bool {
         #[cfg(target_os = "macos")]
         {
-            os::spawn("open", &[std::ffi::OsStr::new("-R"), path.as_os_str()]);
+            os::spawn("open", &[std::ffi::OsStr::new("-R"), path.as_os_str()])
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -87,25 +87,25 @@ impl Shell for DesktopShell {
                 .stderr(Stdio::null())
                 .status()
                 .is_ok_and(|s| s.success());
-            if !shown {
+            shown || {
                 let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
-                self.open_dir(dir);
+                self.open_dir(dir)
             }
         }
     }
 
-    fn open_file(&self, path: &Path) {
+    fn open_file(&self, path: &Path) -> bool {
         // Never a program, whoever asks: those are shown in their folder for the person to decide.
         if zipp_ui::runs_as_program(path) || !path.is_file() {
             return self.reveal(path);
         }
         let cmd = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        os::spawn(cmd, &[path.as_os_str()]);
+        os::spawn(cmd, &[path.as_os_str()])
     }
 
-    fn open_dir(&self, path: &Path) {
+    fn open_dir(&self, path: &Path) -> bool {
         let cmd = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        os::spawn(cmd, &[path.as_os_str()]);
+        os::spawn(cmd, &[path.as_os_str()])
     }
 
     fn open_url(&self, url: &str) {

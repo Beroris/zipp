@@ -23,6 +23,9 @@ pub struct Outgoing {
     pub sources: Vec<Option<PathBuf>>,
     /// Links and unreadable items that were left out.
     pub skipped: Vec<PathBuf>,
+    /// Some of what was left out couldn't be read (no permission, say), rather than being a
+    /// link: it may be readable another time.
+    pub unreadable: bool,
 }
 
 fn modified_ms(meta: &std::fs::Metadata) -> Option<i64> {
@@ -41,7 +44,7 @@ fn display_name(path: &Path) -> String {
 
 impl Outgoing {
     pub fn build(paths: &[PathBuf]) -> io::Result<Outgoing> {
-        let mut out = Outgoing { entries: Vec::new(), sources: Vec::new(), skipped: Vec::new() };
+        let mut out = Outgoing { entries: Vec::new(), sources: Vec::new(), skipped: Vec::new(), unreadable: false };
         for path in paths {
             // Picked directly: follow a link to what it points at.
             let meta = std::fs::metadata(path)?;
@@ -78,9 +81,11 @@ impl Outgoing {
         let mut stack = vec![(top, path.to_path_buf())];
         while let Some((index, dir)) = stack.pop() {
             let mut children: Vec<_> = match std::fs::read_dir(&dir) {
-                Ok(rd) => rd.filter_map(|e| e.ok()).collect(),
+                // One that couldn't be read is left out, and what was picked isn't all known.
+                Ok(rd) => rd.filter_map(|e| e.map_err(|_| self.unreadable = true).ok()).collect(),
                 Err(_) => {
                     self.skipped.push(dir);
+                    self.unreadable = true;
                     continue;
                 }
             };
@@ -91,6 +96,7 @@ impl Outgoing {
                 // file_type() doesn't follow links; on Windows it reports junctions as links too.
                 let Ok(ft) = child.file_type() else {
                     self.skipped.push(child_path);
+                    self.unreadable = true;
                     continue;
                 };
                 if ft.is_symlink() {
@@ -99,6 +105,7 @@ impl Outgoing {
                 }
                 let Ok(m) = child.metadata() else {
                     self.skipped.push(child_path);
+                    self.unreadable = true;
                     continue;
                 };
                 let name = child.file_name().to_string_lossy().into_owned();
@@ -254,20 +261,33 @@ fn free_top_name(dest: &Path, clean: &str, is_dir: bool, set: &mut NameSet, take
 /// Moves a finished top-level item from its partial name to its final name. If something took
 /// the final name while the transfer ran, the next free "name (n)" is used instead. Returns the
 /// path it ended up at.
+///
+/// Another app looking at what just arrived (Explorer making thumbnails, the search indexer, a
+/// sync app) can hold a file for a moment, which Windows refuses a rename for: tried again a
+/// few times over about two seconds before giving up.
 pub fn finish_top(top: &Top, dest: &Path) -> io::Result<PathBuf> {
-    for n in 1..10_000 {
+    let mut waits = 0;
+    let mut n = 1;
+    while n < 10_000 {
         let name = if n == 1 { top.name.clone() } else { names::numbered(&top.name, n, top.is_dir) };
         let target = dest.join(&name);
         match crate::fsx::rename_no_replace(&top.partial, &target) {
             Ok(()) => return Ok(target),
-            Err(e) if target.symlink_metadata().is_ok() => {
-                let _ = e;
-                continue;
+            Err(_) if target.symlink_metadata().is_ok() => n += 1,
+            Err(e) if held_by_another_app(&e) && waits < 8 => {
+                waits += 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
             }
             Err(e) => return Err(e),
         }
     }
     Err(io::Error::other("no free name for the received item"))
+}
+
+/// Windows' refusals while another app has a file open: access denied (a folder with an open
+/// file in it), a sharing violation and a lock violation.
+fn held_by_another_app(e: &io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
 #[cfg(test)]
@@ -387,6 +407,26 @@ mod tests {
         let landed = finish_top(&plan.tops[0], &dest).unwrap();
         assert_eq!(landed, dest.join("a (2).txt"));
         assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"old");
+        std::fs::remove_dir_all(&dest).unwrap();
+    }
+
+    /// Another app holding what just arrived for a moment (a thumbnailer, say) doesn't lose it.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_still_put_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dest = tmp("held");
+        let partial = dest.join("photo.jpg.zipp-part");
+        std::fs::write(&partial, b"x").unwrap();
+        // Opened sharing nothing, as an app reading it might: Windows refuses to rename it.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&partial).unwrap();
+        let let_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(held);
+        });
+        let top = Top { entry: 0, partial, name: "photo.jpg".into(), is_dir: false };
+        assert_eq!(finish_top(&top, &dest).unwrap(), dest.join("photo.jpg"));
+        let_go.join().unwrap();
         std::fs::remove_dir_all(&dest).unwrap();
     }
 }

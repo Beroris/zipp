@@ -8,7 +8,9 @@
 //!
 //! The zip is stored, not compressed (photos and videos don't shrink), and its CRCs are worked
 //! out ahead of time in the background, so every header is right the first time and the size is
-//! known before the first byte: browsers show real progress, and every unzipper reads it.
+//! known before the first byte: browsers show real progress, and every unzipper reads it. What
+//! goes out is checked against them as it goes, so a file edited while it's sent ends the
+//! download before the zip's directory, rather than a zip that fails its check being counted.
 
 use crate::manifest::Outgoing;
 use crate::names::{Media, media_kind};
@@ -34,21 +36,55 @@ struct Item {
     /// Unix seconds.
     modified: Option<i64>,
     media: Option<Media>,
+    /// The version that was shared (length and modified time), so a file edited since is
+    /// never served as if it were the one picked.
+    version: Option<(u64, std::time::SystemTime)>,
 }
+
+impl Item {
+    /// Still the version that was shared.
+    fn unchanged(&self, meta: Option<&std::fs::Metadata>) -> bool {
+        match (self.version, meta.and_then(version_of)) {
+            (Some(was), Some(now)) => was == now && now.0 == self.size,
+            // No modified time to go by when it was shared: its length, at least.
+            (None, _) => meta.is_some_and(|m| m.len() == self.size),
+            (Some(_), None) => false,
+        }
+    }
+}
+
+/// Said when a file changed after it was shared.
+const CHANGED: &[u8] = b"This file changed after it was shared. Share it again to send the new version.";
 
 pub struct Share {
     pub token: String,
     pub title: String,
     pub bytes: u64,
+    /// Links and unreadable files inside folders that weren't shared.
+    pub skipped: usize,
     from: String,
     items: Vec<Item>,
-    crcs: Mutex<Option<Arc<Vec<u32>>>>,
+    crcs: Mutex<Option<Arc<Vec<Crc>>>>,
     ready: tokio::sync::Notify,
     downloads: AtomicU32,
     /// Small JPEGs of the photos and videos, by item. Whoever shared makes them (the UI knows
     /// how to read photos and videos); the page shows each once it's there.
     previews: Mutex<HashMap<usize, Arc<Vec<u8>>>>,
     previews_done: AtomicBool,
+    /// Turns true when sharing stops, waking every request still being answered.
+    halt: tokio::sync::watch::Sender<bool>,
+}
+
+/// A file's checksum for the zip, and the version of the file it was worked out from: its
+/// length and modified time, or `None` if it couldn't be read or changed while being read.
+struct Crc {
+    value: u32,
+    version: Option<(u64, std::time::SystemTime)>,
+}
+
+/// The length and modified time of an open file, to tell whether it changed.
+fn version_of(meta: &std::fs::Metadata) -> Option<(u64, std::time::SystemTime)> {
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 impl Share {
@@ -62,7 +98,8 @@ impl Share {
             if e.kind == EntryKind::File
                 && let Some(path) = o.sources[k].clone()
             {
-                items.push(Item { media: media_kind(&e.name), name: name.clone(), path, size: e.size, modified: e.modified.map(|ms| ms / 1000) });
+                let version = std::fs::metadata(&path).ok().as_ref().and_then(version_of);
+                items.push(Item { media: media_kind(&e.name), name: name.clone(), path, size: e.size, modified: e.modified.map(|ms| ms / 1000), version });
             }
             names.push(name);
         }
@@ -76,6 +113,7 @@ impl Share {
             token: crate::base32::encode(&token).to_ascii_lowercase(),
             title: crate::manifest::title(&o.entries),
             bytes,
+            skipped: o.skipped.len(),
             from,
             items,
             crcs: Mutex::new(None),
@@ -83,7 +121,15 @@ impl Share {
             downloads: AtomicU32::new(0),
             previews: Mutex::new(HashMap::new()),
             previews_done: AtomicBool::new(false),
+            halt: tokio::sync::watch::Sender::new(false),
         })
+    }
+
+    /// Ends every request still being answered: a download under way fails in the browser,
+    /// even one waiting on a slow connection or for the zip to be ready. Taking the share away
+    /// stops new requests; this stops the rest.
+    pub fn stop(&self) {
+        self.halt.send_replace(true);
     }
 
     /// The photos and videos, to make previews of: (item, file, which).
@@ -118,25 +164,36 @@ impl Share {
             return;
         }
         let me = Arc::downgrade(self);
-        let paths: Vec<PathBuf> = self.items.iter().map(|i| i.path.clone()).collect();
+        let paths: Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)> = self.items.iter().map(|i| (i.path.clone(), i.version)).collect();
         tokio::task::spawn_blocking(move || {
             let mut out = Vec::with_capacity(paths.len());
             let mut buf = vec![0u8; CHUNK];
-            for p in paths {
+            for (p, shared) in paths {
                 // Sharing stopped: no need to finish.
-                if me.strong_count() == 0 {
+                if me.upgrade().is_none_or(|s| *s.halt.borrow()) {
                     return;
                 }
                 let mut h = crc32fast::Hasher::new();
+                let mut version = None;
                 if let Ok(mut f) = std::fs::File::open(&p) {
-                    while let Ok(n) = f.read(&mut buf) {
-                        if n == 0 {
-                            break;
+                    let before = f.metadata().ok().as_ref().and_then(version_of);
+                    let mut whole = true;
+                    loop {
+                        match f.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => h.update(&buf[..n]),
+                            Err(_) => {
+                                whole = false;
+                                break;
+                            }
                         }
-                        h.update(&buf[..n]);
                     }
+                    // Changed while it was read, or since it was shared: the checksum isn't of
+                    // the version that was shared.
+                    let after = f.metadata().ok().as_ref().and_then(version_of);
+                    version = before.filter(|b| whole && after.as_ref() == Some(b) && shared.is_none_or(|s| s == *b));
                 }
-                out.push(h.finalize());
+                out.push(Crc { value: h.finalize(), version });
             }
             if let Some(s) = me.upgrade() {
                 *s.crcs.lock().unwrap() = Some(Arc::new(out));
@@ -145,7 +202,7 @@ impl Share {
         });
     }
 
-    async fn crcs(&self) -> Arc<Vec<u32>> {
+    async fn crcs(&self) -> Arc<Vec<Crc>> {
         loop {
             let wait = self.ready.notified();
             if let Some(c) = self.crcs.lock().unwrap().clone() {
@@ -207,35 +264,45 @@ pub async fn serve(mut tcp: TcpStream, share: Option<Arc<Share>>, downloaded: im
     let token = parts.next().unwrap_or("");
     let rest: Vec<&str> = parts.filter(|p| !p.is_empty()).collect();
     let share = share.filter(|s| !token.is_empty() && crate::code::same(s.token.as_bytes(), token.as_bytes()));
-    let Some(share) = share else {
+    // Stopped while this request was on its way in: as if it had never been shared.
+    let Some(share) = share.filter(|s| !*s.halt.borrow()) else {
         let page = page_gone();
         let _ = respond(&mut tcp, "404 Not Found", "text/html; charset=utf-8", &[], if head { b"" } else { page.as_bytes() }).await;
         return;
     };
-    let finished = match rest.as_slice() {
-        [] => {
-            let page = page(&share);
-            let _ = respond(&mut tcp, "200 OK", "text/html; charset=utf-8", &[("Cache-Control", "no-store".into())], if head { b"" } else { page.as_bytes() }).await;
-            false
-        }
-        ["f", n] => match n.parse::<usize>().ok().and_then(|n| share.items.get(n)) {
-            Some(item) => send_file(&mut tcp, item, head).await.is_ok() && !head,
-            None => not_found(&mut tcp).await,
-        },
-        ["all.zip"] if share.items.len() > 1 => send_zip(&mut tcp, &share, head).await.is_ok() && !head,
-        ["p", n] => {
-            send_preview(&mut tcp, &share, n.parse().unwrap_or(usize::MAX), head).await;
-            false
-        }
-        // A photo, to look at in the browser rather than download.
-        ["v", n] => match n.parse::<usize>().ok().and_then(|n| share.items.get(n)).and_then(|i| viewable(&i.name).map(|kind| (i, kind))) {
-            Some((item, kind)) => {
-                let _ = send_inline(&mut tcp, item, kind, head).await;
+    let mut halt = share.halt.subscribe();
+    let answer = async {
+        match rest.as_slice() {
+            [] => {
+                let page = page(&share);
+                let _ = respond(&mut tcp, "200 OK", "text/html; charset=utf-8", &[("Cache-Control", "no-store".into())], if head { b"" } else { page.as_bytes() }).await;
                 false
             }
-            None => not_found(&mut tcp).await,
-        },
-        _ => not_found(&mut tcp).await,
+            ["f", n] => match n.parse::<usize>().ok().and_then(|n| share.items.get(n)) {
+                Some(item) => matches!(send_file(&mut tcp, item, head).await, Ok(true)) && !head,
+                None => not_found(&mut tcp).await,
+            },
+            ["all.zip"] if share.items.len() > 1 => matches!(send_zip(&mut tcp, &share, head).await, Ok(true)) && !head,
+            ["p", n] => {
+                send_preview(&mut tcp, &share, n.parse().unwrap_or(usize::MAX), head).await;
+                false
+            }
+            // A photo, to look at in the browser rather than download.
+            ["v", n] => match n.parse::<usize>().ok().and_then(|n| share.items.get(n)).and_then(|i| viewable(&i.name).map(|kind| (i, kind))) {
+                Some((item, kind)) => {
+                    let _ = send_inline(&mut tcp, item, kind, head).await;
+                    false
+                }
+                None => not_found(&mut tcp).await,
+            },
+            _ => not_found(&mut tcp).await,
+        }
+    };
+    let finished = tokio::select! {
+        finished = answer => finished,
+        // Sharing stopped part-way: the connection just closes, so the browser reports the
+        // download as failed rather than saving part of it.
+        _ = halt.wait_for(|stopped| *stopped) => return,
     };
     if finished {
         downloaded(share.downloads.fetch_add(1, Ordering::Relaxed) + 1);
@@ -300,16 +367,22 @@ fn leaf(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
 }
 
-async fn send_file(tcp: &mut TcpStream, item: &Item, head: bool) -> io::Result<()> {
-    let mut f = match tokio::fs::File::open(&item.path).await {
+/// Ok(true) once the whole file has gone out; Ok(false) when it wasn't there to send.
+async fn send_file(tcp: &mut TcpStream, item: &Item, head: bool) -> io::Result<bool> {
+    let f = match tokio::fs::File::open(&item.path).await {
         Ok(f) => f,
-        Err(_) => return respond(tcp, "410 Gone", "text/plain", &[], b"This file isn't there any more").await,
+        Err(_) => return respond(tcp, "410 Gone", "text/plain", &[], b"This file isn't there any more").await.map(|_| false),
     };
+    // Edited since: what's sent wouldn't be what was shared.
+    if !item.unchanged(f.metadata().await.ok().as_ref()) {
+        return respond(tcp, "410 Gone", "text/plain", &[], CHANGED).await.map(|_| false);
+    }
+    let mut f = f;
     write_head(tcp, "200 OK", "application/octet-stream", item.size, &[("Content-Disposition", disposition(leaf(&item.name)))]).await?;
     if head {
-        return Ok(());
+        return Ok(true);
     }
-    copy_exact(&mut f, tcp, item.size).await
+    copy_exact(&mut f, tcp, item, None).await.map(|_| true)
 }
 
 /// A photo or video's preview. Not made yet: "try again in a moment", which the page does.
@@ -346,23 +419,34 @@ async fn send_inline(tcp: &mut TcpStream, item: &Item, kind: &str, head: bool) -
         Ok(f) => f,
         Err(_) => return respond(tcp, "410 Gone", "text/plain", &[], b"This file isn't there any more").await,
     };
+    if !item.unchanged(f.metadata().await.ok().as_ref()) {
+        return respond(tcp, "410 Gone", "text/plain", &[], CHANGED).await;
+    }
     let shown = disposition(leaf(&item.name)).replacen("attachment", "inline", 1);
     write_head(tcp, "200 OK", kind, item.size, &[("Content-Disposition", shown), ("Cache-Control", "private, max-age=3600".into())]).await?;
     if head {
         return Ok(());
     }
-    copy_exact(&mut f, tcp, item.size).await
+    copy_exact(&mut f, tcp, item, None).await
 }
 
-/// Copies exactly `len` bytes. A file that shrank since it was shared ends the download early,
-/// which the browser reports as failed rather than saving something short.
-async fn copy_exact(f: &mut tokio::fs::File, tcp: &mut TcpStream, mut len: u64) -> io::Result<()> {
+/// Copies `item`, exactly its size, adding it to `crc` if given. A file that shrank since it was
+/// shared ends the download early, which the browser reports as failed rather than saving
+/// something short; so does one edited while it went (its time changed), before its last part.
+async fn copy_exact(f: &mut tokio::fs::File, tcp: &mut TcpStream, item: &Item, mut crc: Option<&mut crc32fast::Hasher>) -> io::Result<()> {
     let mut buf = vec![0u8; CHUNK];
+    let mut len = item.size;
     while len > 0 {
         let want = (len as usize).min(CHUNK);
         let n = f.read(&mut buf[..want]).await?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if n as u64 == len && !item.unchanged(f.metadata().await.ok().as_ref()) {
+            return Err(io::Error::other("a file changed while it was sent"));
+        }
+        if let Some(h) = crc.as_deref_mut() {
+            h.update(&buf[..n]);
         }
         tcp.write_all(&buf[..n]).await?;
         len -= n as u64;
@@ -370,14 +454,22 @@ async fn copy_exact(f: &mut tokio::fs::File, tcp: &mut TcpStream, mut len: u64) 
     Ok(())
 }
 
-async fn send_zip(tcp: &mut TcpStream, share: &Share, head: bool) -> io::Result<()> {
+/// Ok(true) once the whole zip has gone out; Ok(false) when it was refused (a file changed).
+async fn send_zip(tcp: &mut TcpStream, share: &Share, head: bool) -> io::Result<bool> {
     let crcs = share.crcs().await;
-    let parts = zip_layout(&share.items, &crcs);
+    // Anything edited since it was shared: said plainly now, rather than a zip that stops.
+    for (k, item) in share.items.iter().enumerate() {
+        let meta = tokio::fs::metadata(&item.path).await.ok();
+        if !item.unchanged(meta.as_ref()) || crcs.get(k).and_then(|c| c.version).is_none() {
+            return respond(tcp, "410 Gone", "text/plain", &[], b"A file changed after it was shared. Share it again to send the new version.").await.map(|_| false);
+        }
+    }
+    let parts = zip_layout(&share.items, &crcs.iter().map(|c| c.value).collect::<Vec<_>>());
     let len: u64 = parts.iter().map(|p| p.len(&share.items)).sum();
     let name = format!("{}.zip", if share.title.is_empty() { "Files" } else { &share.title });
     write_head(tcp, "200 OK", "application/zip", len, &[("Content-Disposition", disposition(&name))]).await?;
     if head {
-        return Ok(());
+        return Ok(true);
     }
     for p in parts {
         match p {
@@ -385,11 +477,26 @@ async fn send_zip(tcp: &mut TcpStream, share: &Share, head: bool) -> io::Result<
             Part::File(k) => {
                 let item = &share.items[k];
                 let mut f = tokio::fs::File::open(&item.path).await?;
-                copy_exact(&mut f, tcp, item.size).await?;
+                // Only the very version its checksum was worked out from: anything else would
+                // make a zip that fails its check, so the download fails here instead.
+                let meta = f.metadata().await.ok();
+                let now = meta.as_ref().and_then(version_of);
+                let hashed = crcs.get(k).and_then(|c| c.version);
+                if now.is_none() || now != hashed || !item.unchanged(meta.as_ref()) {
+                    return Err(io::Error::other("a file changed after it was shared"));
+                }
+                // And only those very bytes: one edited in place as it went (its size and time can
+                // look the same) ends the download here, before the zip's directory, so the
+                // browser says it failed and it isn't counted as downloaded.
+                let mut sent = crc32fast::Hasher::new();
+                copy_exact(&mut f, tcp, item, Some(&mut sent)).await?;
+                if crcs.get(k).map(|c| c.value) != Some(sent.finalize()) {
+                    return Err(io::Error::other("a file changed while it was sent"));
+                }
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 enum Part {
@@ -669,8 +776,8 @@ mod tests {
     #[test]
     fn zip_lengths_add_up() {
         let items = vec![
-            Item { name: "a.txt".into(), path: PathBuf::new(), size: 5, modified: None, media: None },
-            Item { name: "Photos/b.jpg".into(), path: PathBuf::new(), size: 7, modified: Some(1_700_000_000), media: Some(Media::Photo) },
+            Item { name: "a.txt".into(), path: PathBuf::new(), size: 5, modified: None, media: None, version: None },
+            Item { name: "Photos/b.jpg".into(), path: PathBuf::new(), size: 7, modified: Some(1_700_000_000), media: Some(Media::Photo), version: None },
         ];
         let parts = zip_layout(&items, &[1, 2]);
         let total: u64 = parts.iter().map(|p| p.len(&items)).sum();

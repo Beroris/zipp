@@ -9,6 +9,8 @@ crates/zipp-core    identity, TLS, wire protocol, discovery, transfers, settings
 
 platforms/cli       zipp: the command line, for servers and SSH; drives the core directly
 platforms/ios       Zipp for iPhone and iPad: SwiftUI screens; drives the core through a bridge
+
+vendor/i-slint-renderer-software   Slint's software renderer, patched for crisp text and icons
 ```
 
 The core has no OS shell calls (a couple of file system calls std lacks are behind `fsx.rs`),
@@ -18,8 +20,12 @@ The computers share one look (`ui/theme.slint`), the same as the iPhone app's: p
 no blue in them, hairline rims, small radii (7px controls, 12px panels), and the icon's orange kept
 for the one main action on a page and for progress. A computer's window has its pages in a sidebar,
 with this device and who may send to it at the foot, and the page on a panel a step up from the
-window. The software renderer draws large round edges in visible steps, so nothing is a pill but
-the switches.
+window. The app's name and icon are in the title bar only. The software renderer draws large round
+edges in visible steps, so nothing is a pill but the switches.
+
+Under 2x, the patched renderer (`vendor/i-slint-renderer-software`, see its `ZIPP.md`) hints
+text with skrifa's automatic hinter, strengthens light text's edges, and moves line icons onto the
+pixel grid. The published renderer drew small text and icons soft and grey on a 100% screen.
 
 ## The iPhone app
 

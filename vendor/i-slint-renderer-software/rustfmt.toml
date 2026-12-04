@@ -1,0 +1,2 @@
+# Slint's own style, so this copy diffs cleanly against upstream.
+use_small_heuristics = "Max"

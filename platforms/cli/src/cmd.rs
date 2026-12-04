@@ -593,9 +593,11 @@ fn on_receive_event(ctx: &mut Ctx, ev: Event, me: Option<u64>, waiting: &mut Vec
                 shown.remove(&t.id);
             }
         }
-        Event::CodeUsed { purpose: Purpose::Pair, peer } => ctx.say(format!("{} is now one of your devices.", peer.name)),
-        Event::CodeUsed { purpose: Purpose::Once, peer } => ctx.say(format!("{} used the receive-once code.", peer.name)),
+        Event::CodeUsed { purpose: Purpose::Pair, peer, .. } => ctx.say(format!("{} is now one of your devices.", peer.name)),
+        Event::CodeUsed { purpose: Purpose::Once, peer, .. } => ctx.say(format!("{} used the receive-once code.", peer.name)),
         Event::ListenFailed(why) => ctx.say(format!("Zipp can't receive: {why}")),
+        Event::DiscoveryFailed(why) => ctx.say(format!("Other devices can't find this one: {why}")),
+        Event::NotSaved(text, _) => ctx.say(text),
         _ => {}
     }
 }
@@ -665,11 +667,11 @@ fn pair(args: &[String], ctx: &mut Ctx) -> i32 {
                 ctx.engine.pair(l);
                 loop {
                     match events.recv_timeout(TICK) {
-                        Ok(Event::Paired(Ok(p))) => {
+                        Ok(Event::Paired { result: Ok(p), .. }) => {
                             ctx.say(format!("{} and this device are now each other's own: they send to each other without asking.", p.name));
                             break 0;
                         }
-                        Ok(Event::Paired(Err(e))) => {
+                        Ok(Event::Paired { result: Err(e), .. }) => {
                             ctx.say(format!("Couldn't add it: {e}"));
                             break 1;
                         }
@@ -715,7 +717,7 @@ fn show_pair_code(ctx: &mut Ctx, events: &Receiver<Event>) -> i32 {
             break 1;
         }
         match events.recv_timeout(TICK) {
-            Ok(Event::CodeUsed { purpose: Purpose::Pair, peer }) => {
+            Ok(Event::CodeUsed { purpose: Purpose::Pair, peer, .. }) => {
                 ctx.say(format!("Added {}. It and this device now send to each other without asking.", peer.name));
                 break 0;
             }
@@ -759,7 +761,7 @@ fn share(args: &[String], ctx: &mut Ctx) -> i32 {
     ctx.say("Anyone on this network with the link can download them. Ctrl-C to stop sharing.");
     while !ctx.stopped() {
         match events.recv_timeout(TICK) {
-            Ok(Event::Downloaded { count }) => ctx.say(format!("Downloaded {} so far.", if count == 1 { "once".into() } else { format!("{count} times") })),
+            Ok(Event::Downloaded { count, .. }) => ctx.say(format!("Downloaded {} so far.", if count == 1 { "once".into() } else { format!("{count} times") })),
             Err(RecvTimeoutError::Disconnected) => break,
             _ => {}
         }
@@ -792,7 +794,9 @@ fn forget(args: &[String], ctx: &mut Ctx) -> i32 {
     let found: Vec<_> = list.iter().filter(|d| d.name.eq_ignore_ascii_case(what) || d.id.short().eq_ignore_ascii_case(what) || d.id.to_text().eq_ignore_ascii_case(what)).collect();
     match found.as_slice() {
         [d] => {
-            ctx.engine.forget(d.id);
+            if let Err(e) = ctx.engine.forget(d.id) {
+                ctx.say(format!("That couldn't be saved ({e}): it will be one of yours again after a restart."));
+            }
             ctx.say(format!("{} isn't one of your devices any more. It can still ask to send.", d.name));
             0
         }
@@ -896,7 +900,10 @@ fn config(args: &[String], ctx: &mut Ctx) -> i32 {
                 },
                 _ => return usage(ctx, CONFIG_USAGE),
             }
-            e.update_settings(s);
+            if let Err(why) = e.update_settings(s) {
+                ctx.say(format!("Changed for now, but it couldn't be saved ({why})."));
+                return 1;
+            }
             ctx.say(if key == "port" { "Saved. The new port is used from the next start." } else { "Saved." });
             0
         }

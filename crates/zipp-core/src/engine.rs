@@ -2211,6 +2211,7 @@ async fn connect_unlisted(inner: &Arc<Inner>, to: &Target) -> Result<Conn, Strin
     let mut last = String::from("Couldn't connect");
     // Silence says the least, so it never takes the place of a real answer from another address.
     let mut answered = false;
+    let mut unreachable = false;
     let mut dial = Dial::new(addrs, connector);
     while let Some((addr, tls)) = dial.next().await {
         let tls = match tls {
@@ -2224,9 +2225,15 @@ async fn connect_unlisted(inner: &Arc<Inner>, to: &Target) -> Result<Conn, Strin
             }
             Err(NoLine::Tcp(_) | NoLine::Tls(None)) if answered => continue,
             Err(NoLine::Tcp(Some(e))) => {
-                last = format!("Couldn't reach {}: {}", addr.ip(), crate::plain_error(&e));
+                // Known at once, such as this device having no way there, it says more than silence.
+                let silent = e.kind() == io::ErrorKind::TimedOut;
+                if !(silent && unreachable) {
+                    last = format!("Couldn't reach {}: {}", addr.ip(), crate::plain_error(&e));
+                }
+                unreachable |= !silent;
                 continue;
             }
+            Err(NoLine::Tcp(None) | NoLine::Tls(None)) if unreachable => continue,
             Err(NoLine::Tcp(None)) => {
                 last = format!("{addr} didn't answer");
                 continue;

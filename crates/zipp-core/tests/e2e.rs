@@ -690,6 +690,23 @@ fn a_real_answer_is_told_over_a_silent_address() {
     assert!(matches!(&end, TransferState::Failed(why) if why.contains("isn't open")), "{end:?}");
 }
 
+/// So is there being no way to an address, known at once.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_way_to_an_address_is_told_over_a_silent_one() {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    let mute = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    // Linux won't open a connection to the broadcast address, so nothing is sent.
+    let nowhere = SocketAddr::from((Ipv4Addr::BROADCAST, 9));
+    let a = node("nowhere-a");
+    let b = node("nowhere-b");
+    let src = a.root.join("note.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let id = a.engine.send(Target::Pinned { id: b.engine.id(), addrs: vec![mute.local_addr().unwrap(), nowhere] }, vec![src]);
+    let end = a.wait_final(id).state;
+    assert!(matches!(&end, TransferState::Failed(why) if why.contains("255.255.255.255")), "{end:?}");
+}
+
 /// Small files go many at a time and big ones in pieces: any mix of them lands as it was, in
 /// the names it had, including the longest a disk takes.
 #[test]

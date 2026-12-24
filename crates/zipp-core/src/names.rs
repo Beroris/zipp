@@ -115,7 +115,9 @@ fn fit(stem: &str, end: &str, max: usize) -> String {
 /// put in place; never the number, or counting up wouldn't reach a new name.
 pub fn partial_name(name: &str, n: u32, is_dir: bool) -> String {
     if n < 2 {
-        return fit(name, PARTIAL_SUFFIX, MAX_NAME);
+        let partial = fit(name, PARTIAL_SUFFIX, MAX_NAME);
+        // Cut here, a name can still end up a device's.
+        return if is_reserved_device(&partial) { fit(&format!("_{name}"), PARTIAL_SUFFIX, MAX_NAME) } else { partial };
     }
     numbered_within(name, n, is_dir, MAX_NAME - PARTIAL_SUFFIX.len()) + PARTIAL_SUFFIX
 }
@@ -301,6 +303,10 @@ mod tests {
         assert_eq!(sanitize(&format!("{}{}", ".".repeat(260), "a".repeat(20))).unwrap(), "_");
         let nul = sanitize(&format!("nul.{}", "a".repeat(251))).unwrap();
         assert!(nul.starts_with("_nul.") && name_len(&nul) <= 255, "{nul}");
+        // Short enough to keep, but not with the suffix it has while it arrives.
+        let con = format!("CON{}x", " ".repeat(246));
+        assert_eq!(sanitize(&con).unwrap(), con);
+        assert_eq!(partial_name(&con, 1, false), format!("_CON{PARTIAL_SUFFIX}"));
     }
 
     #[test]

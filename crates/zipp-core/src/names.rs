@@ -8,12 +8,13 @@
 //!   pose as a PNG;
 //! - leading spaces and trailing spaces and dots are removed, since Windows drops them silently;
 //! - device names (CON, NUL, COM1…) get a `_` prefix;
-//! - names longer than 255 UTF-16 units are shortened, keeping the extension.
+//! - names longer than the file system takes (255 UTF-16 units, or 255 bytes on Linux) are
+//!   shortened, keeping the extension.
 //!
-//! The same rules apply on every platform, so a folder received on one OS can be sent on to any
-//! other.
+//! Apart from that last one the same rules apply on every platform, so a folder received on one
+//! OS can be sent on to any other.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Suffix of a file or folder that is still arriving. Incoming names that end with it get an
 /// extra `_`, so a real file can never be mistaken for one in progress.
@@ -69,32 +70,50 @@ pub fn sanitize(raw: &str) -> Result<String, NameError> {
     if s.to_ascii_lowercase().ends_with(PARTIAL_SUFFIX) {
         s.push('_');
     }
-    Ok(shorten(&s, 255))
+    Ok(shorten(&s, MAX_NAME))
 }
 
-fn utf16_len(s: &str) -> usize {
-    s.chars().map(char::len_utf16).sum()
-}
+/// The longest name a folder takes, counted by [`name_len`].
+const MAX_NAME: usize = 255;
 
-/// Cuts a name to `max` UTF-16 units, keeping an extension of up to 16 characters.
+/// How much of [`MAX_NAME`] a name uses. Linux counts bytes, so 90 Chinese characters are already
+/// too many there; Windows and Apple's systems count UTF-16 units.
+fn name_len(s: &str) -> usize {
+    if BYTES { s.len() } else { s.chars().map(char::len_utf16).sum() }
+}
+const BYTES: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// Cuts a name to `max`, keeping an extension of up to 16 characters.
 fn shorten(s: &str, max: usize) -> String {
-    if utf16_len(s) <= max {
+    if name_len(s) <= max {
         return s.to_owned();
     }
     let (stem, ext) = split_ext(s);
-    let ext = if ext.chars().count() <= 16 { ext } else { "" };
-    let budget = max - utf16_len(ext);
-    let mut out = String::new();
+    if ext.chars().count() <= 16 { fit(stem, ext, max) } else { fit(s, "", max) }
+}
+
+/// `stem` and `end` as one name of at most `max`, cutting only the stem.
+fn fit(stem: &str, end: &str, max: usize) -> String {
+    let budget = max.saturating_sub(name_len(end));
+    if name_len(stem) <= budget {
+        return format!("{stem}{end}");
+    }
+    let mut cut = 0;
     let mut used = 0;
-    for c in stem.chars() {
-        if used + c.len_utf16() > budget {
+    for (at, c) in stem.char_indices() {
+        used += if BYTES { c.len_utf8() } else { c.len_utf16() };
+        if used > budget {
             break;
         }
-        used += c.len_utf16();
-        out.push(c);
+        cut = at + c.len_utf8();
     }
-    let out = out.trim_end_matches([' ', '.']).to_owned();
-    out + ext
+    format!("{}{end}", stem[..cut].trim_end_matches([' ', '.']))
+}
+
+/// What a top-level item is called while it arrives. The suffix has to fit too, so the longest
+/// names lose a little of their end until they're put in place.
+pub fn partial_name(name: &str) -> String {
+    fit(name, PARTIAL_SUFFIX, MAX_NAME)
 }
 
 /// "report.pdf" → ("report", ".pdf"). A leading dot isn't an extension: ".env" → (".env", "").
@@ -126,32 +145,53 @@ pub fn media_kind(name: &str) -> Option<Media> {
     }
 }
 
-/// "report.pdf", 2 → "report (2).pdf"; folders never get an extension split.
+/// "report.pdf", 2 → "report (2).pdf"; folders never get an extension split. The number always
+/// stays, however long the name, so counting up always reaches a new name.
 pub fn numbered(name: &str, n: u32, is_dir: bool) -> String {
     let (stem, ext) = if is_dir { (name, "") } else { split_ext(name) };
-    shorten(&format!("{stem} ({n}){ext}"), 255)
+    if ext.chars().count() <= 16 { fit(stem, &format!(" ({n}){ext}"), MAX_NAME) } else { fit(name, &format!(" ({n})"), MAX_NAME) }
 }
 
 /// Names already used in one folder, compared the way Windows and macOS compare them (case
 /// insensitively), so "A.txt" and "a.txt" in one offer don't land on the same file.
+///
+/// Each keeps the number to try next, so an offer of thousands of files with one name doesn't
+/// count up from 2 for every one of them.
 #[derive(Default)]
 pub struct NameSet {
-    used: HashSet<String>,
+    used: HashMap<String, u32>,
 }
 
 impl NameSet {
+    /// Marks `name` taken, unless it is already.
+    pub fn take(&mut self, name: &str) -> bool {
+        match self.used.entry(name.to_lowercase()) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(2);
+                true
+            }
+        }
+    }
+
+    /// The next number to try for a `name` that's taken.
+    pub fn next_number(&mut self, name: &str) -> u32 {
+        let n = self.used.entry(name.to_lowercase()).or_insert(2);
+        *n += 1;
+        *n - 1
+    }
+
     /// Returns `name`, or the first free "name (n)" if it's taken, and marks it taken.
     pub fn claim(&mut self, name: &str, is_dir: bool) -> String {
-        if self.used.insert(name.to_lowercase()) {
+        if self.take(name) {
             return name.to_owned();
         }
-        for n in 2.. {
-            let candidate = numbered(name, n, is_dir);
-            if self.used.insert(candidate.to_lowercase()) {
+        loop {
+            let candidate = numbered(name, self.next_number(name), is_dir);
+            if self.take(&candidate) {
                 return candidate;
             }
         }
-        unreachable!()
     }
 }
 
@@ -205,11 +245,11 @@ mod tests {
     fn long_names_keep_their_extension() {
         let long = format!("{}.jpeg", "é".repeat(400));
         let s = sanitize(&long).unwrap();
-        assert!(utf16_len(&s) <= 255);
+        assert!(name_len(&s) <= 255);
         assert!(s.ends_with(".jpeg"));
         let emoji = "🎉".repeat(300);
         let s = sanitize(&emoji).unwrap();
-        assert!(utf16_len(&s) <= 255);
+        assert!(name_len(&s) <= 255);
         assert!(s.chars().all(|c| c == '🎉'), "never splits a surrogate pair");
     }
 
@@ -222,5 +262,30 @@ mod tests {
         assert_eq!(set.claim("A.txt", false), "A.txt");
         assert_eq!(set.claim("a.txt", false), "a (2).txt");
         assert_eq!(set.claim("a.TXT", false), "a (3).TXT");
+    }
+
+    #[test]
+    fn a_number_survives_the_longest_names() {
+        for name in ["x".repeat(255), format!("{}.jpeg", "x".repeat(250)), format!("a.{}", "x".repeat(253)), "東".repeat(255)] {
+            let name = sanitize(&name).unwrap();
+            let two = numbered(&name, 2, false);
+            assert!(two.contains(" (2)") && name_len(&two) <= 255, "{two}");
+            // Used to count up for ever, as every number was cut off again.
+            let mut set = NameSet::default();
+            assert_eq!(set.claim(&name, false), name);
+            assert_eq!(set.claim(&name, false), two);
+            assert!(name_len(&partial_name(&name)) <= 255);
+            assert!(partial_name(&name).ends_with(PARTIAL_SUFFIX));
+        }
+        assert_eq!(partial_name("report.pdf"), "report.pdf.zipp-part");
+    }
+
+    #[test]
+    fn a_name_used_thousands_of_times_is_numbered_quickly() {
+        let mut set = NameSet::default();
+        let t0 = std::time::Instant::now();
+        let last = (0..50_000).map(|_| set.claim("a.txt", false)).last().unwrap();
+        assert_eq!(last, "a (50000).txt");
+        assert!(t0.elapsed().as_secs() < 5, "{:?}", t0.elapsed());
     }
 }

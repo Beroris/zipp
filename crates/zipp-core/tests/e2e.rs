@@ -653,6 +653,24 @@ fn an_address_that_never_answers_doesnt_hold_up_one_that_does() {
     assert_eq!(a.wait_final(id).state, TransferState::Done);
 }
 
+/// The same for one that takes the connection and then says nothing, as a VPN or proxy can.
+#[test]
+fn an_address_that_takes_the_call_and_says_nothing_doesnt_hold_up_another() {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    let mute = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let a = node("mute-a");
+    let b = node("mute-b");
+    let src = a.root.join("note.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let real = SocketAddr::from((Ipv4Addr::LOCALHOST, b.engine.port()));
+    let t = Instant::now();
+    let id = a.engine.send(Target::Pinned { id: b.engine.id(), addrs: vec![mute.local_addr().unwrap(), real] }, vec![src]);
+    let r = b.wait_incoming();
+    assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    b.engine.respond(r.id, true);
+    assert_eq!(a.wait_final(id).state, TransferState::Done);
+}
+
 /// Small files go many at a time and big ones in pieces: any mix of them lands as it was, in
 /// the names it had, including the longest a disk takes.
 #[test]

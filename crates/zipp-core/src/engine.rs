@@ -2095,23 +2095,30 @@ fn list_manual(inner: &Inner, peer: &Peer, reach: SocketAddr) {
 /// checked afterwards, the same way whichever address it was.
 struct Dial {
     left: std::collections::VecDeque<SocketAddr>,
-    tries: tokio::task::JoinSet<(SocketAddr, Option<io::Result<TcpStream>>)>,
+    connector: tokio_rustls::TlsConnector,
+    tries: tokio::task::JoinSet<(SocketAddr, Result<tokio_rustls::client::TlsStream<TcpStream>, NoLine>)>,
+}
+
+/// Why an address gave no connection: it couldn't be reached, or the handshake failed. None is
+/// for silence.
+enum NoLine {
+    Tcp(Option<io::Error>),
+    Tls(Option<io::Error>),
 }
 
 impl Dial {
-    fn new(addrs: Vec<SocketAddr>) -> Dial {
+    fn new(addrs: Vec<SocketAddr>, connector: tokio_rustls::TlsConnector) -> Dial {
         let mut left = std::collections::VecDeque::with_capacity(addrs.len());
         for a in addrs {
             if !left.contains(&a) {
                 left.push_back(a);
             }
         }
-        Dial { left, tries: tokio::task::JoinSet::new() }
+        Dial { left, connector, tries: tokio::task::JoinSet::new() }
     }
 
-    /// The next address to answer, refuse, or run out of time (None for its connection); None
-    /// once all have.
-    async fn next(&mut self) -> Option<(SocketAddr, Option<io::Result<TcpStream>>)> {
+    /// The next address to be through its handshake, or to fail; None once all have.
+    async fn next(&mut self) -> Option<(SocketAddr, Result<tokio_rustls::client::TlsStream<TcpStream>, NoLine>)> {
         loop {
             if self.tries.is_empty() && !self.try_another() {
                 return None;
@@ -2130,7 +2137,18 @@ impl Dial {
 
     fn try_another(&mut self) -> bool {
         let Some(addr) = self.left.pop_front() else { return false };
-        self.tries.spawn(async move { (addr, timeout(CONNECT, TcpStream::connect(addr)).await.ok()) });
+        let connector = self.connector.clone();
+        self.tries.spawn(async move {
+            let tcp = match timeout(CONNECT, TcpStream::connect(addr)).await {
+                Ok(Ok(t)) => t,
+                r => return (addr, Err(NoLine::Tcp(r.ok().and_then(Result::err)))),
+            };
+            tune(&tcp);
+            // Here too, so something that takes the connection and then says nothing (a VPN, a
+            // proxy) doesn't hold up the others.
+            let r = timeout(HANDSHAKE, connector.connect(tls::server_name(), tcp)).await;
+            (addr, r.map_err(|_| NoLine::Tls(None)).and_then(|r| r.map_err(|e| NoLine::Tls(Some(e)))))
+        });
         true
     }
 }
@@ -2140,8 +2158,11 @@ impl Dial {
 /// quarter of an hour, and keepalive doesn't run while data waits to be confirmed. A receiver
 /// that's only slow still answers, so it's never taken for gone. Elsewhere the system gives up
 /// soon enough by itself.
+///
+/// The socket is shut by then: what's still queued on it can't be written, and closing it nicely
+/// would otherwise wait for that.
 async fn line_dead(tcp: Line) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     {
         let every = Duration::from_secs(5);
         let mut silent = 0;
@@ -2153,8 +2174,9 @@ async fn line_dead(tcp: Line) {
             let repeating = t.tcpi_retransmits > 0 || t.tcpi_probes > 0;
             silent = if r == 0 && repeating && u128::from(t.tcpi_last_ack_recv) >= every.as_millis() { silent + 1 } else { 0 };
         }
+        hang_up(tcp);
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(target_os = "linux"))]
     {
         let () = tcp;
         std::future::pending::<()>().await;
@@ -2162,15 +2184,21 @@ async fn line_dead(tcp: Line) {
 }
 
 /// A connection's socket, for [`line_dead`]: only good while the connection it came from is.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 type Line = std::os::fd::RawFd;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(not(target_os = "linux"))]
 type Line = ();
 
+/// Shuts a connection both ways at once: whatever waits to read or write on it fails.
+#[cfg(target_os = "linux")]
+fn hang_up(tcp: Line) {
+    unsafe { libc::shutdown(tcp, libc::SHUT_RDWR) };
+}
+
 fn line(tcp: &TcpStream) -> Line {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     return std::os::fd::AsRawFd::as_raw_fd(tcp);
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(target_os = "linux"))]
     let _ = tcp;
 }
 
@@ -2183,32 +2211,28 @@ async fn connect_unlisted(inner: &Arc<Inner>, to: &Target) -> Result<Conn, Strin
     let mut last = String::from("Couldn't connect");
     // Silence says the least, so it never takes the place of a real answer from another address.
     let mut answered = false;
-    let mut dial = Dial::new(addrs);
-    while let Some((addr, tcp)) = dial.next().await {
-        let tcp = match tcp {
-            Some(Ok(t)) => t,
+    let mut dial = Dial::new(addrs, connector);
+    while let Some((addr, tls)) = dial.next().await {
+        let tls = match tls {
+            Ok(t) => t,
             // The device is there but nothing listens: Zipp isn't running on it, or (on a phone)
             // isn't on screen.
-            Some(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
+            Err(NoLine::Tcp(Some(e))) if e.kind() == io::ErrorKind::ConnectionRefused => {
                 last = format!("Zipp isn't open on the other device ({addr}). A phone receives only while Zipp is on screen.");
                 answered = true;
                 continue;
             }
-            Some(Err(_)) | None if answered => continue,
-            Some(Err(e)) => {
+            Err(NoLine::Tcp(_)) if answered => continue,
+            Err(NoLine::Tcp(Some(e))) => {
                 last = format!("Couldn't reach {}: {}", addr.ip(), crate::plain_error(&e));
                 continue;
             }
-            None => {
+            Err(NoLine::Tcp(None)) => {
                 last = format!("{addr} didn't answer");
                 continue;
             }
-        };
-        answered = true;
-        tune(&tcp);
-        let tls = match timeout(HANDSHAKE, connector.connect(tls::server_name(), tcp)).await {
-            Ok(Ok(t)) => t,
-            Ok(Err(e)) => {
+            Err(NoLine::Tls(Some(e))) => {
+                answered = true;
                 last = if e.to_string().contains("ApplicationVerificationFailure") {
                     format!("The device at {addr} isn't the one expected. It may be a different device using the same address.")
                 } else {
@@ -2216,11 +2240,13 @@ async fn connect_unlisted(inner: &Arc<Inner>, to: &Target) -> Result<Conn, Strin
                 };
                 continue;
             }
-            Err(_) => {
+            Err(NoLine::Tls(None)) => {
+                answered = true;
                 last = format!("{addr} didn't complete the secure handshake");
                 continue;
             }
         };
+        answered = true;
         let (tcp, conn) = tls.get_ref();
         let line = line(tcp);
         let Some(peer_id) = tls::peer_id(conn) else { continue };
@@ -2959,7 +2985,8 @@ async fn send_attempt(inner: &Arc<Inner>, i: &mut TransferInfo, to: &Target, out
         _ = line_dead(c.line) => Err(Failure::Connection(io::ErrorKind::TimedOut.into())),
     };
     ticker.abort();
-    let _ = c.out.w.shutdown_ok().await;
+    // Not for long: a line that has gone would keep this waiting to say goodbye.
+    let _ = timeout(HANDSHAKE, c.out.w.shutdown_ok()).await;
     let moved = stats.bytes.load(Ordering::Relaxed) > 0;
     match r {
         Ok(()) => Attempt::Over(TransferState::Done, Some(stats)),
@@ -3337,12 +3364,13 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
             inner.partials.lock().unwrap().release(&record(held.clone(), false));
         }
     };
+    let needed = plan.total_bytes.saturating_sub(resume_from).saturating_add(SPACE_MARGIN);
     if let Some(free) = crate::fsx::free_space(&dest)
-        && free < plan.total_bytes.saturating_sub(resume_from).saturating_add(SPACE_MARGIN)
+        && free < needed
     {
         shelve(&inner);
         let _ = c.out.send(&decline(DeclineReason::NoSpace)).await;
-        return conclude(&inner, i, TransferState::Failed(format!("{} tried to send {}, but there isn't enough free space", c.peer.name, human_bytes(plan.total_bytes))), None);
+        return conclude(&inner, i, TransferState::Failed(format!("{} tried to send {}, but there isn't enough free space: free up {} and have it sent again", c.peer.name, human_bytes(plan.total_bytes), human_bytes(needed - free))), None);
     }
     i.title = manifest::title_of(&plan.tops.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
 
@@ -3615,6 +3643,23 @@ mod tests {
     use crate::identity::DeviceId;
     use crate::store;
     use std::collections::VecDeque;
+
+    /// What `line_dead` ends with: a send stuck on a full line has to come unstuck, or it would
+    /// wait a quarter of an hour to say goodbye before trying again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn hanging_up_frees_a_send_stuck_on_a_full_line() {
+        use tokio::io::AsyncWriteExt;
+        let there = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut tcp = tokio::net::TcpStream::connect(there.local_addr().unwrap()).await.unwrap();
+        let _never_reads = there.accept().await.unwrap();
+        let line = super::line(&tcp);
+        let data = vec![0u8; 1 << 20];
+        let soon = std::time::Duration::from_millis(300);
+        while tokio::time::timeout(soon, tcp.write_all(&data)).await.is_ok() {}
+        super::hang_up(line);
+        assert!(tokio::time::timeout(soon, tcp.write_all(&data)).await.expect("still stuck").is_err());
+    }
 
     #[test]
     fn letting_go_of_what_was_being_put_in_place_says_it_cant_tell() {

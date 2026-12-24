@@ -195,7 +195,7 @@ impl std::fmt::Display for Failure {
                         let what = if *r == AbortReason::ReadFailed { "The other device couldn't read a file" } else { "The other device couldn't save a file" };
                         return if d.is_empty() { f.write_str(what) } else { write!(f, "{what}: {d}") };
                     }
-                    AbortReason::DiskFull => return f.write_str("Not enough space on the receiving device"),
+                    AbortReason::DiskFull => return f.write_str(if there { "Not enough space on the receiving device" } else { "Not enough space on this device" }),
                     _ => {}
                 }
                 let what = match r {
@@ -1028,5 +1028,7 @@ mod tests {
         assert_eq!(there.to_string(), "The other device couldn't save a file");
         let full = Failure::PeerAborted(AbortReason::DiskFull, "x".into());
         assert_eq!(full.to_string(), "Not enough space on the receiving device");
+        let full = Failure::Local(AbortReason::DiskFull, "x".into());
+        assert_eq!(full.to_string(), "Not enough space on this device");
     }
 }

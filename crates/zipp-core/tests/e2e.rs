@@ -1466,6 +1466,11 @@ fn a_shared_link_shows_previews_of_photos() {
     assert!(http_get(port, &format!("/{token}/v/{other}")).0.starts_with("HTTP/1.1 404"));
     assert!(http_get(port, &format!("/{token}/p/{other}")).0.starts_with("HTTP/1.1 404"));
     a.engine.stop_sharing();
+    // The last request may still be closing.
+    let until = Instant::now() + Duration::from_secs(5);
+    while info.previews.wanted() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(!info.previews.wanted(), "nothing to make previews for once sharing stops");
 }
 

@@ -71,7 +71,8 @@ the Live Activity says it's paused, and resuming picks it up when Zipp is opened
 
 `platforms/cli` is Zipp without a window, for a server, a Raspberry Pi or anything reached over
 SSH. It links only the core, so it builds as one static program (musl) that runs on any Linux;
-`scripts/install.sh` downloads it from the latest release, and `zipp service install` keeps
+`scripts/package-linux.sh` builds it for x86_64 and arm64 under the names
+`scripts/install.sh` downloads from the latest release, so a release needs both files. `zipp service install` keeps
 `zipp receive` running under systemd (a user service with lingering on, or a system one as root).
 
 It is the same device as the desktop app on that computer: on Linux and macOS both use the same
@@ -184,6 +185,7 @@ plain HTTP/1.1 on Zipp's own port: a connection whose first byte isn't a TLS han
 is handed to it, so nothing new needs to get through a firewall. The path is a random 96-bit
 token; anything else gets "not found", and so does everything once sharing stops (when the dialog
 or the window closes). The page lists each file to download and offers all of them as a zip.
+It loads nothing from elsewhere: its font, Geist, comes from `/<token>/geist.ttf`.
 
 The zip is stored, not compressed, with Zip64 only where sizes need it. Every CRC is worked out in
 the background as soon as sharing starts, so the zip's length is known before its first byte and
@@ -228,7 +230,8 @@ root). There are no paths on the wire, so there's nothing to traverse.
 `names.rs` cleans every name: `.`/`..`/empty are refused (only an attacker sends them);
 characters Windows can't store become `_`; bidi overrides and zero-width characters are
 removed; trailing dots and spaces go; `CON`, `NUL`, `COM1`… get a `_` prefix; long names are
-cut to 255 UTF-16 units keeping the extension. Names that collide (case-insensitively) inside
+cut, keeping the extension, to 255 UTF-16 units, or 255 bytes on Linux, which counts bytes.
+A partial name is cut further so that its `.zipp-part` fits too. Names that collide (case-insensitively) inside
 one folder are numbered.
 
 `manifest.rs` places the offer: each top-level item gets a name free in the download folder
@@ -262,7 +265,13 @@ person already said yes to exactly these files from exactly this device, whose i
 TLS handshake has just proved. So a Wi-Fi drop or a router restart heals by itself. Offering
 the files and withdrawing them doesn't make a record any newer. A connection that dies without
 a word is found by TCP keepalive (15 s idle, then probes 5 s apart), so a receiver waiting for
-data that will never come lets go of the record in about a minute, in time for the reconnect.
+data that will never come lets go of the record in about a minute.
+
+Usually it lets go sooner. When the same device, proved by the TLS handshake, comes back with the
+same transfer while the old connection has been quiet for a second, the new one takes over and
+the old one ends as a dropped connection, keeping its partial data. Keepalive doesn't run while
+data is waiting to be sent, so on Linux a sender also watches `TCP_INFO` and gives up after about
+30 s of resending with no answer, rather than the 15 minutes or so the kernel would wait.
 
 While a request waits for an answer, its record is marked in use rather than taken out, so a
 crash meanwhile doesn't lose it. Files are only created when their data starts, so the partial
@@ -273,11 +282,20 @@ Records are dropped (and their data deleted) after 7 days, beyond the 16 most re
 the same names arrive with different contents. At start, partial items in the download folder
 that no record mentions and that haven't changed for a day are deleted.
 
+A device often has several addresses, and some may lead nowhere (a VPN, a cable since unplugged).
+The sender starts on the next address if one hasn't answered in 250 ms and keeps the first that
+completes the handshake. Every attempt pins the same device ID.
+
 ## Bounded memory
 
 Each transfer has one disk thread (reading or writing) joined to the network task by a channel
 of at most 4 chunks of 256 KB, and buffers are recycled through a small pool. A 10 GB file goes
 through the same couple of MB as a 10 KB one. Hashing happens on the disk thread.
+
+Small files don't cross the channel one at a time. The sender's disk thread frames whole files of
+up to 32 KB together into buffers of about 128 KB, and the receiver gathers its writes the same
+way, waiting at most 20 ms. What's on the wire is unchanged. On Linux a file's room is reserved
+with `fallocate`, so a full disk is found when a file starts and not part-way through it.
 
 Big files are limited by the network and by SHA-256: over loopback the receiver spends about
 1.4 s of CPU per GB, nearly all of it decrypting and hashing. Folders of many small files are

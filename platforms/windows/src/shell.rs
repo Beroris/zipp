@@ -416,6 +416,7 @@ impl Shell for WinShell {
 
     fn style_window(&self, window: &slint::Window, dark: bool, background: Rgb) {
         let Some(h) = hwnd(window) else { return };
+        crate::repaint::watch(h, window);
         set_attr(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark));
         // A contrast theme colours the title bar itself.
         if self.high_contrast().is_some() {
@@ -442,6 +443,7 @@ impl Shell for WinShell {
 
     fn style_card(&self, window: &slint::Window) {
         let Some(h) = hwnd(window) else { return };
+        crate::repaint::watch(h, window);
         let dark = dark();
         set_attr(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark));
         set_attr(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);

@@ -10,6 +10,7 @@
 
 mod drop;
 mod host;
+mod repaint;
 mod secret;
 mod shell;
 mod util;

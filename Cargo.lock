@@ -6468,6 +6468,7 @@ name = "zipp-windows"
 version = "1.1.0"
 dependencies = [
  "embed-resource",
+ "i-slint-core",
  "raw-window-handle",
  "slint",
  "windows",

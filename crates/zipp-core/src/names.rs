@@ -14,7 +14,7 @@
 //! Apart from that last one the same rules apply on every platform, so a folder received on one
 //! OS can be sent on to any other.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Suffix of a file or folder that is still arriving. Incoming names that end with it get an
 /// extra `_`, so a real file can never be mistaken for one in progress.
@@ -67,10 +67,10 @@ pub fn sanitize(raw: &str) -> Result<String, NameError> {
     if is_reserved_device(&s) {
         s.insert(0, '_');
     }
-    if s.to_ascii_lowercase().ends_with(PARTIAL_SUFFIX) {
-        s.push('_');
-    }
-    Ok(shorten(&s, MAX_NAME))
+    let s = shorten(&s, MAX_NAME);
+    // Looked for after the cut, which can leave a name ending this way: one that did would be
+    // taken for an abandoned partial item later, and deleted.
+    Ok(if s.to_ascii_lowercase().ends_with(PARTIAL_SUFFIX) { fit(&s, "_", MAX_NAME) } else { s })
 }
 
 /// The longest name a folder takes, counted by [`name_len`].
@@ -110,10 +110,14 @@ fn fit(stem: &str, end: &str, max: usize) -> String {
     format!("{}{end}", stem[..cut].trim_end_matches([' ', '.']))
 }
 
-/// What a top-level item is called while it arrives. The suffix has to fit too, so the longest
-/// names lose a little of their end until they're put in place.
-pub fn partial_name(name: &str) -> String {
-    fit(name, PARTIAL_SUFFIX, MAX_NAME)
+/// What a top-level item is called while it arrives: `name`, or its `n`th "name (n)", and the
+/// suffix. All of that has to fit, so the longest names lose a little of their end until they're
+/// put in place; never the number, or counting up wouldn't reach a new name.
+pub fn partial_name(name: &str, n: u32, is_dir: bool) -> String {
+    if n < 2 {
+        return fit(name, PARTIAL_SUFFIX, MAX_NAME);
+    }
+    numbered_within(name, n, is_dir, MAX_NAME - PARTIAL_SUFFIX.len()) + PARTIAL_SUFFIX
 }
 
 /// "report.pdf" → ("report", ".pdf"). A leading dot isn't an extension: ".env" → (".env", "").
@@ -148,35 +152,35 @@ pub fn media_kind(name: &str) -> Option<Media> {
 /// "report.pdf", 2 → "report (2).pdf"; folders never get an extension split. The number always
 /// stays, however long the name, so counting up always reaches a new name.
 pub fn numbered(name: &str, n: u32, is_dir: bool) -> String {
+    numbered_within(name, n, is_dir, MAX_NAME)
+}
+
+fn numbered_within(name: &str, n: u32, is_dir: bool, max: usize) -> String {
     let (stem, ext) = if is_dir { (name, "") } else { split_ext(name) };
-    if ext.chars().count() <= 16 { fit(stem, &format!(" ({n}){ext}"), MAX_NAME) } else { fit(name, &format!(" ({n})"), MAX_NAME) }
+    if ext.chars().count() <= 16 { fit(stem, &format!(" ({n}){ext}"), max) } else { fit(name, &format!(" ({n})"), max) }
 }
 
 /// Names already used in one folder, compared the way Windows and macOS compare them (case
 /// insensitively), so "A.txt" and "a.txt" in one offer don't land on the same file.
 ///
-/// Each keeps the number to try next, so an offer of thousands of files with one name doesn't
-/// count up from 2 for every one of them.
+/// It keeps the number to try next, so an offer of thousands of files with one name doesn't
+/// count up from 2 for every one of them. Long names that differ only where they'd be cut to
+/// make room for a number would try the same ones, so they share theirs.
 #[derive(Default)]
 pub struct NameSet {
-    used: HashMap<String, u32>,
+    used: HashSet<String>,
+    next: HashMap<String, u32>,
 }
 
 impl NameSet {
     /// Marks `name` taken, unless it is already.
     pub fn take(&mut self, name: &str) -> bool {
-        match self.used.entry(name.to_lowercase()) {
-            std::collections::hash_map::Entry::Occupied(_) => false,
-            std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert(2);
-                true
-            }
-        }
+        self.used.insert(name.to_lowercase())
     }
 
     /// The next number to try for a `name` that's taken.
-    pub fn next_number(&mut self, name: &str) -> u32 {
-        let n = self.used.entry(name.to_lowercase()).or_insert(2);
+    pub fn next_number(&mut self, name: &str, is_dir: bool) -> u32 {
+        let n = self.next.entry(partial_name(name, u32::MAX, is_dir).to_lowercase()).or_insert(2);
         *n += 1;
         *n - 1
     }
@@ -187,7 +191,7 @@ impl NameSet {
             return name.to_owned();
         }
         loop {
-            let candidate = numbered(name, self.next_number(name), is_dir);
+            let candidate = numbered(name, self.next_number(name, is_dir), is_dir);
             if self.take(&candidate) {
                 return candidate;
             }
@@ -274,10 +278,34 @@ mod tests {
             let mut set = NameSet::default();
             assert_eq!(set.claim(&name, false), name);
             assert_eq!(set.claim(&name, false), two);
-            assert!(name_len(&partial_name(&name)) <= 255);
-            assert!(partial_name(&name).ends_with(PARTIAL_SUFFIX));
+            let partials: HashSet<String> = [1, 2, 3, 10, u32::MAX].iter().map(|n| partial_name(&name, *n, false)).collect();
+            assert_eq!(partials.len(), 5, "{partials:?}");
+            assert!(partials.iter().all(|p| name_len(p) <= 255 && p.ends_with(PARTIAL_SUFFIX)));
         }
-        assert_eq!(partial_name("report.pdf"), "report.pdf.zipp-part");
+        assert_eq!(partial_name("report.pdf", 1, false), "report.pdf.zipp-part");
+        assert_eq!(partial_name("report.pdf", 2, false), "report (2).pdf.zipp-part");
+        assert_eq!(partial_name("v1.2", 2, true), "v1.2 (2).zipp-part");
+    }
+
+    #[test]
+    fn a_name_cut_short_never_ends_like_a_partial_one() {
+        for name in [format!("{}.zipp-part{}", "x".repeat(245), "z".repeat(10)), format!("{}.zipp-part", "x".repeat(245)), format!("{}.zipp-part", "x".repeat(300)), "a.ZIPP-part".into()] {
+            let clean = sanitize(&name).unwrap();
+            assert!(!clean.to_ascii_lowercase().ends_with(PARTIAL_SUFFIX) && name_len(&clean) <= 255, "{clean}");
+        }
+    }
+
+    #[test]
+    fn long_names_that_differ_only_at_the_end_are_numbered_quickly() {
+        let mut set = NameSet::default();
+        let t0 = std::time::Instant::now();
+        // Each is its own name, twice: the second needs a number, and all are cut to the same.
+        for i in 0..20_000 {
+            let name = format!("{}{i:05}", "x".repeat(250));
+            assert_eq!(set.claim(&name, false), name);
+            assert!(name_len(&set.claim(&name, false)) <= 255);
+        }
+        assert!(t0.elapsed().as_secs() < 5, "{:?}", t0.elapsed());
     }
 
     #[test]

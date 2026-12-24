@@ -244,14 +244,16 @@ impl Plan {
 /// name: "Photos" + "Photos.zipp-part", or "Photos (2)" + "Photos (2).zipp-part".
 fn free_top_name(dest: &Path, clean: &str, is_dir: bool, set: &mut NameSet, taken: &dyn Fn(&Path) -> bool) -> (String, String) {
     let mut candidate = clean.to_owned();
+    let mut n = 1;
     loop {
-        let partial = names::partial_name(&candidate);
+        let partial = names::partial_name(clean, n, is_dir);
         // The partial name is spoken for as well: two of the longest names can share one. No
         // cleaned name ends like a partial one, so the two kinds never meet.
         if set.take(&candidate) && !taken(&dest.join(&partial)) && dest.join(&candidate).symlink_metadata().is_err() && dest.join(&partial).symlink_metadata().is_err() && set.take(&partial) {
             return (candidate, partial);
         }
-        candidate = names::numbered(clean, set.next_number(clean), is_dir);
+        n = set.next_number(clean, is_dir);
+        candidate = names::numbered(clean, n, is_dir);
     }
 }
 

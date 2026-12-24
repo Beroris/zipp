@@ -808,6 +808,26 @@ fn main() {
     card.set_a(ArrivalRow { state: 3, from: s("Sean's MacBook Pro"), title: s("Project files"), detail: s("24 files · 318 MB"), heroes: model(vec![]), ..arrived.clone() });
     let h = (card.get_want_height() * scale).round() as u32;
     render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-asking-{tag}@{scale}x.png")));
+    // It stopped part-way: what it was, and why.
+    card.set_a(ArrivalRow { state: 2, title: s("Holiday photos"), status: s("Not enough space on this device"), heroes: model(vec![]), ..arrived.clone() });
+    let h = (card.get_want_height() * scale).round() as u32;
+    render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-failed-{tag}@{scale}x.png")));
+    // Several photos on their way, some here already.
+    let tile = |ready, now| Preview { image: if ready { photo(400, 300) } else { Default::default() }, ready, now, media: 1 };
+    card.set_a(ArrivalRow {
+        state: 0,
+        title: s("24 photos"),
+        progress: 0.4,
+        percent: 40,
+        moved: s("38 MB of 95 MB"),
+        left: s("about 5 seconds left"),
+        tiles: model(vec![tile(true, false), tile(true, false), tile(false, true), tile(false, false)]),
+        more: 20,
+        heroes: model(vec![]),
+        ..arrived.clone()
+    });
+    let h = (card.get_want_height() * scale).round() as u32;
+    render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-tiles-{tag}@{scale}x.png")));
     card.set_a(arrived.clone());
     let h = (card.get_want_height() * scale).round() as u32;
     render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-{tag}@{scale}x.png")));

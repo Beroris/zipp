@@ -70,6 +70,7 @@ fi
 mkdir -p "$bindir"
 tmp=$(mktemp "$bindir/.zipp.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 echo "Downloading zipp $version for $arch…"
 fetch "https://github.com/$repo/releases/download/v$version/Zipp-$version-Linux-$arch" "$tmp" || {
     echo "Couldn't download zipp $version for Linux ($arch)." >&2

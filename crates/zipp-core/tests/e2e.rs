@@ -521,15 +521,25 @@ fn an_interrupted_transfer_carries_on_where_it_stopped() {
 /// A relay between two engines that cuts its first connection once `cut_after` bytes have gone
 /// through it, as Wi-Fi dropping out would, and passes later connections untouched.
 fn flaky_relay(to: u16, cut_after: u64) -> u16 {
+    relay_that_drops(to, cut_after, true)
+}
+
+/// The same; `both`: whether the receiving end is told too, or just hears nothing more, as when
+/// the sender walks out of range.
+fn relay_that_drops(to: u16, cut_after: u64, both: bool) -> u16 {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener, TcpStream};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
+        let mut left_open = Vec::new();
         for (k, client) in listener.incoming().enumerate() {
             let Ok(client) = client else { return };
             let Ok(server) = TcpStream::connect(("127.0.0.1", to)) else { return };
             let limit = if k == 0 { cut_after } else { u64::MAX };
+            if k == 0 && !both {
+                left_open.push(server.try_clone().unwrap());
+            }
             let (mut back_from, mut back_to) = (server.try_clone().unwrap(), client.try_clone().unwrap());
             std::thread::spawn(move || {
                 let _ = std::io::copy(&mut back_from, &mut back_to);
@@ -546,7 +556,9 @@ fn flaky_relay(to: u16, cut_after: u64) -> u16 {
                     moved += n as u64;
                     if moved >= limit {
                         let _ = c.shutdown(Shutdown::Both);
-                        let _ = s.shutdown(Shutdown::Both);
+                        if both {
+                            let _ = s.shutdown(Shutdown::Both);
+                        }
                         return;
                     }
                 }
@@ -582,6 +594,92 @@ fn a_dropped_connection_reconnects_and_carries_on_by_itself() {
     assert_eq!(std::fs::read(b.downloads.join("film.bin")).unwrap(), std::fs::read(&src).unwrap());
     no_partials(&b.downloads);
     assert_eq!(kept_records(&b), 0);
+}
+
+/// The sender knows the line dropped and is back in two seconds; the receiver's old connection
+/// just went quiet. It lets go of what it has at once, rather than when it's found dead.
+#[test]
+fn a_connection_gone_quiet_makes_way_for_the_sender_coming_back() {
+    let a = node("quiet-a");
+    let b = node("quiet-b");
+    let src = a.root.join("film.bin");
+    write_pattern(&src, 64 << 20, 9);
+    let relay = relay_that_drops(b.engine.port(), 16 << 20, false);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{relay}")), vec![src.clone()]);
+    let r = b.wait_incoming();
+    b.engine.respond(r.id, true);
+    let dropped = a.wait("reconnecting", |e| match e {
+        Event::Transfer(i) if i.id == id && i.state == TransferState::Reconnecting => Some(Instant::now()),
+        _ => None,
+    });
+    let resumed_at = b.wait_resumed(r.id);
+    let took = dropped.elapsed();
+    assert!(resumed_at > 0 && took < Duration::from_secs(8), "from {resumed_at} after {took:?}");
+    assert_eq!(a.wait_final(id).state, TransferState::Done);
+    assert_eq!(b.wait_any_final().state, TransferState::Done);
+    assert_eq!(std::fs::read(b.downloads.join("film.bin")).unwrap(), std::fs::read(&src).unwrap());
+    no_partials(&b.downloads);
+    assert_eq!(kept_records(&b), 0);
+}
+
+/// An address that swallows connections (a VPN that's off, say) comes before the one that works.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_address_that_never_answers_doesnt_hold_up_one_that_does() {
+    use std::net::{Ipv4Addr, SocketAddr};
+    let hole = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    hole.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+    hole.listen(0).unwrap();
+    let dead = hole.local_addr().unwrap().as_socket().unwrap();
+    // With its queue full, the system ignores any more.
+    let _waiting: Vec<_> = (0..4)
+        .map(|_| {
+            let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+            s.set_nonblocking(true).unwrap();
+            let _ = s.connect(&dead.into());
+            s
+        })
+        .collect();
+    let a = node("race-a");
+    let b = node("race-b");
+    let src = a.root.join("note.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let real = SocketAddr::from((Ipv4Addr::LOCALHOST, b.engine.port()));
+    let t = Instant::now();
+    let id = a.engine.send(Target::Pinned { id: b.engine.id(), addrs: vec![dead, real] }, vec![src]);
+    let r = b.wait_incoming();
+    assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    b.engine.respond(r.id, true);
+    assert_eq!(a.wait_final(id).state, TransferState::Done);
+}
+
+/// Small files go many at a time and big ones in pieces: any mix of them lands as it was, in
+/// the names it had, including the longest a disk takes.
+#[test]
+fn small_and_big_files_in_any_order_arrive_intact() {
+    let a = node("mix-a");
+    let b = node("mix-b");
+    let dir = a.root.join("Mixed");
+    std::fs::create_dir_all(dir.join("inner")).unwrap();
+    let sizes = [0, 1, 32 * 1024 - 1, 32 * 1024, 32 * 1024 + 1, 0, 256 * 1024, 256 * 1024 + 1, 5, 700_000, 0, 0];
+    for k in 0..240u64 {
+        let at = if k % 3 == 0 { dir.join("inner") } else { dir.clone() };
+        write_pattern(&at.join(format!("{k:03}.bin")), sizes[k as usize % sizes.len()], k);
+    }
+    for k in 0..1500u64 {
+        std::fs::write(dir.join("inner").join(format!("empty {k}")), b"").unwrap();
+    }
+    let long = a.root.join(format!("{}.txt", "n".repeat(251)));
+    std::fs::write(&long, b"a long name").unwrap();
+    let id = a.engine.send(b.addr(), vec![dir.clone(), long.clone()]);
+    let r = b.wait_incoming();
+    b.engine.respond(r.id, true);
+    let done = a.wait_final(id);
+    assert_eq!(done.state, TransferState::Done, "{done:?}");
+    assert_eq!(b.wait_any_final().state, TransferState::Done);
+    assert_eq!(tree(&b.downloads.join("Mixed")), tree(&dir));
+    assert_eq!(std::fs::read(b.downloads.join(long.file_name().unwrap())).unwrap(), b"a long name");
+    no_partials(&b.downloads);
 }
 
 #[test]
@@ -1252,6 +1350,10 @@ fn a_shared_link_serves_its_files_and_a_zip() {
     assert!(page.contains("Node share-a is sharing 2 files"), "{page}");
     assert!(page.contains("notes é.txt"));
 
+    // Its type comes from here as well, since the page works with no internet.
+    assert!(page.contains(&format!("/{token}/geist.ttf")));
+    let (head, font) = http_get(port, &format!("/{token}/geist.ttf"));
+    assert!(head.contains("Content-Type: font/ttf") && font.starts_with(&[0, 1, 0, 0]), "{head}");
     let (head, body) = http_get(port, &format!("/{token}/f/0"));
     assert!(head.contains("Content-Disposition: attachment"), "{head}");
     let files = [("Trip/Day 1/one.jpg", std::fs::read(dir.join("Day 1").join("one.jpg")).unwrap()), ("Trip/notes é.txt", b"hello".to_vec())];

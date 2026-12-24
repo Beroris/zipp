@@ -78,6 +78,29 @@ pub fn free_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// Makes `file` `size` bytes long with the room for it taken, so a full disk is found now and not
+/// most of the way through. Setting the length does that on Windows; on Linux it takes no room at all, so
+/// there the room is asked for.
+pub fn reserve(file: &std::fs::File, size: u64) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Ok(len) = libc::off64_t::try_from(size) {
+        use std::os::fd::AsRawFd;
+        loop {
+            if unsafe { libc::fallocate64(file.as_raw_fd(), 0, 0, len) } == 0 {
+                return Ok(());
+            }
+            let e = io::Error::last_os_error();
+            match e.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                // A file system that can't (some network and FUSE ones): just the length, as before.
+                Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL | libc::ENODEV) => break,
+                _ => return Err(e),
+            }
+        }
+    }
+    file.set_len(size)
+}
+
 /// Marks a received file as from another computer, as a browser marks a download (Windows'
 /// "Mark of the Web"): Office opens it in Protected View, and SmartScreen checks a program
 /// before it runs. Best effort: a drive that keeps no such marks (FAT, exFAT) just goes without.
@@ -159,6 +182,19 @@ mod tests {
         stream.push(":Zone.Identifier");
         assert_eq!(std::fs::read_to_string(Path::new(&stream)).unwrap(), "[ZoneTransfer]\r\nZoneId=3\r\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reserving_takes_the_room() {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::env::temp_dir().join(format!("zipp-reserve-{}", std::process::id()));
+        let f = std::fs::File::create(&path).unwrap();
+        reserve(&f, 4 << 20).unwrap();
+        let m = f.metadata().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(m.len(), 4 << 20);
+        assert!(m.blocks() * 512 >= 4 << 20, "only {} blocks taken", m.blocks());
     }
 
     #[test]

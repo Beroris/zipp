@@ -671,6 +671,25 @@ fn an_address_that_takes_the_call_and_says_nothing_doesnt_hold_up_another() {
     assert_eq!(a.wait_final(id).state, TransferState::Done);
 }
 
+/// With no way through at all, what's said is what an address answered, not that another was
+/// silent, though the silence is known last.
+#[test]
+fn a_real_answer_is_told_over_a_silent_address() {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    let mute = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    // Bound but not listening, so it refuses and nothing else can take the port.
+    let closed = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    closed.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+    let shut = closed.local_addr().unwrap().as_socket().unwrap();
+    let a = node("told-a");
+    let b = node("told-b");
+    let src = a.root.join("note.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let id = a.engine.send(Target::Pinned { id: b.engine.id(), addrs: vec![mute.local_addr().unwrap(), shut] }, vec![src]);
+    let end = a.wait_final(id).state;
+    assert!(matches!(&end, TransferState::Failed(why) if why.contains("isn't open")), "{end:?}");
+}
+
 /// Small files go many at a time and big ones in pieces: any mix of them lands as it was, in
 /// the names it had, including the longest a disk takes.
 #[test]

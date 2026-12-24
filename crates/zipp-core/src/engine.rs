@@ -2222,7 +2222,7 @@ async fn connect_unlisted(inner: &Arc<Inner>, to: &Target) -> Result<Conn, Strin
                 answered = true;
                 continue;
             }
-            Err(NoLine::Tcp(_)) if answered => continue,
+            Err(NoLine::Tcp(_) | NoLine::Tls(None)) if answered => continue,
             Err(NoLine::Tcp(Some(e))) => {
                 last = format!("Couldn't reach {}: {}", addr.ip(), crate::plain_error(&e));
                 continue;
@@ -2241,7 +2241,6 @@ async fn connect_unlisted(inner: &Arc<Inner>, to: &Target) -> Result<Conn, Strin
                 continue;
             }
             Err(NoLine::Tls(None)) => {
-                answered = true;
                 last = format!("{addr} didn't complete the secure handshake");
                 continue;
             }

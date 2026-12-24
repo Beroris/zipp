@@ -61,15 +61,15 @@ pub fn sanitize(raw: &str) -> Result<String, NameError> {
     if trimmed.len() != s.len() {
         s = trimmed.to_owned();
     }
+    // Cut before the checks below, since what's left can be empty, a device's name, or end like a
+    // partial item, which would be taken for an abandoned one later and deleted.
+    let mut s = shorten(&s, MAX_NAME);
     if s.is_empty() {
         s = "_".to_owned();
     }
     if is_reserved_device(&s) {
-        s.insert(0, '_');
+        s = shorten(&format!("_{s}"), MAX_NAME);
     }
-    let s = shorten(&s, MAX_NAME);
-    // Looked for after the cut, which can leave a name ending this way: one that did would be
-    // taken for an abandoned partial item later, and deleted.
     Ok(if s.to_ascii_lowercase().ends_with(PARTIAL_SUFFIX) { fit(&s, "_", MAX_NAME) } else { s })
 }
 
@@ -293,6 +293,14 @@ mod tests {
             let clean = sanitize(&name).unwrap();
             assert!(!clean.to_ascii_lowercase().ends_with(PARTIAL_SUFFIX) && name_len(&clean) <= 255, "{clean}");
         }
+    }
+
+    #[test]
+    fn a_name_cut_short_is_never_empty_or_a_device() {
+        assert_eq!(sanitize(&format!("CON{}x", " ".repeat(300))).unwrap(), "_CON");
+        assert_eq!(sanitize(&format!("{}{}", ".".repeat(260), "a".repeat(20))).unwrap(), "_");
+        let nul = sanitize(&format!("nul.{}", "a".repeat(251))).unwrap();
+        assert!(nul.starts_with("_nul.") && name_len(&nul) <= 255, "{nul}");
     }
 
     #[test]

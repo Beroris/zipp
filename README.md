@@ -14,13 +14,9 @@ To run Zipp without installing, download **Zipp-&lt;version&gt;-Portable.exe** i
 
 The first time another device sends to this PC, Windows may ask whether Zipp can use the network. Allow it on private networks, or nothing can reach it.
 
-On a Linux server, a Raspberry Pi or any computer you reach over SSH, install the `zipp` command with one line:
+On a Linux server or a Raspberry Pi, build the `zipp` command from source for now (below), and copy `target/release/zipp-cli` to `~/.local/bin/zipp`. A one-line install comes with the next version.
 
-```
-curl -fsSL https://raw.githubusercontent.com/Beroris/zipp/main/scripts/install.sh | sh -s -- --service
-```
-
-That puts `zipp` in `~/.local/bin` (no sudo) and, with `--service`, keeps it receiving in the background from start-up. Leave `--service` off to just install the command. Then run `zipp pair`: it draws a QR code in the terminal, and scanning it with Zipp on your phone makes each the other's own device, so they send to each other without asking. Your phone and computers then see the server like any other device.
+`zipp service install` keeps it receiving in the background from start-up. Run `zipp pair`: it draws a QR code in the terminal, and scanning it with Zipp on your phone makes each the other's own device, so they send to each other without asking. Your phone and computers then see the server like any other device.
 
 ```
 zipp devices                       what's nearby

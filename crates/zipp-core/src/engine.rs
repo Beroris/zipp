@@ -2991,8 +2991,10 @@ async fn send_attempt(inner: &Arc<Inner>, i: &mut TransferInfo, to: &Target, out
         _ = line_dead(c.line) => Err(Failure::Connection(io::ErrorKind::TimedOut.into())),
     };
     ticker.abort();
-    // Not for long: a line that has gone would keep this waiting to say goodbye.
-    let _ = timeout(HANDSHAKE, c.out.w.shutdown_ok()).await;
+    // Not for long: a line that has gone would keep this waiting to say goodbye, and trying again
+    // waits for it.
+    let goodbye = if matches!(r, Err(Failure::Connection(_))) { Duration::from_secs(1) } else { HANDSHAKE };
+    let _ = timeout(goodbye, c.out.w.shutdown_ok()).await;
     let moved = stats.bytes.load(Ordering::Relaxed) > 0;
     match r {
         Ok(()) => Attempt::Over(TransferState::Done, Some(stats)),

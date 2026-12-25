@@ -466,6 +466,12 @@ fn read_files(jobs: Vec<FileJob>, tx: mpsc::Sender<ReadEvt>, pool: Arc<Pool>) {
     batch.hand_over(&tx, &pool);
 }
 
+/// Tells the receiver it's over, if the line takes it soon: a full one may never, with a receiver
+/// that has stopped reading.
+async fn say_stopped<W: AsyncWrite + Unpin>(out: &mut Out<W>, m: &Msg) {
+    let _ = tokio::time::timeout(Duration::from_secs(10), out.send(m)).await;
+}
+
 /// Streams `jobs` (in entry order) and waits until the receiver confirms it has everything.
 pub async fn send_files<W: AsyncWrite + Unpin>(
     out: &mut Out<W>,
@@ -485,7 +491,7 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
             tokio::select! {
                 biased;
                 _ = cancelled(cancel) => {
-                    let _ = out.send(&stop_msg(quitting.load(Ordering::Relaxed))).await;
+                    say_stopped(out, &stop_msg(quitting.load(Ordering::Relaxed))).await;
                     return Err(Failure::Cancelled { by_peer: false });
                 }
                 f = incoming.recv() => heard(f, stats)?,
@@ -506,7 +512,7 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
                             stats.files.fetch_add(files, Ordering::Relaxed);
                         }
                         Some(ReadEvt::Failed(why)) => {
-                            let _ = out.send(&Msg::Abort { reason: AbortReason::ReadFailed, detail: why.clone() }).await;
+                            say_stopped(out, &Msg::Abort { reason: AbortReason::ReadFailed, detail: why.clone() }).await;
                             return Err(Failure::Local(AbortReason::ReadFailed, why));
                         }
                         None => break,
@@ -537,14 +543,14 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
                     asked = true;
                     let quit = quitting.load(Ordering::Relaxed);
                     if quit || stalled {
-                        let _ = out.send(&stop_msg(quit)).await;
+                        say_stopped(out, &stop_msg(quit)).await;
                         return Err(if quit { Failure::Cancelled { by_peer: false } } else { Failure::Unconfirmed });
                     }
                 }
                 _ = &mut patience, if !stalled => {
                     stalled = true;
                     if asked {
-                        let _ = out.send(&stop_msg(false)).await;
+                        say_stopped(out, &stop_msg(false)).await;
                         return Err(Failure::Unconfirmed);
                     }
                     // Stop waiting comes on, whether it's still saving over there or has gone quiet.
@@ -558,7 +564,7 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
                     }
                 }
                 _ = &mut give_up => {
-                    let _ = out.send(&stop_msg(false)).await;
+                    say_stopped(out, &stop_msg(false)).await;
                     return Err(Failure::Unconfirmed);
                 }
                 f = incoming.recv() => match f {

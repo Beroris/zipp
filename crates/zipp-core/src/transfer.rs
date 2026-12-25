@@ -259,6 +259,37 @@ async fn explain(incoming: &mut mpsc::Receiver<io::Result<Frame>>, e: io::Error)
     }
 }
 
+/// What the receiver says while files are still going across: how far it has got, or that it's over.
+fn heard(f: Option<io::Result<Frame>>, stats: &Stats) -> Result<(), Failure> {
+    match f {
+        Some(Ok(Frame::Msg(Msg::Progress { bytes }))) => {
+            stats.bytes.store(bytes, Ordering::Relaxed);
+            Ok(())
+        }
+        Some(Ok(Frame::Msg(m))) => Err(peer_message(m)),
+        Some(Ok(Frame::Data(_))) => Err(Failure::Protocol("data from the receiver".into())),
+        Some(Err(e)) => Err(Failure::Connection(e)),
+        None => Err(Failure::Connection(io::ErrorKind::UnexpectedEof.into())),
+    }
+}
+
+/// Writes, still listening: with the line full, a write can wait for good on a receiver that has
+/// already hung up or said to stop.
+async fn write_listening(write: impl Future<Output = io::Result<()>>, incoming: &mut mpsc::Receiver<io::Result<Frame>>, stats: &Stats) -> Result<(), Failure> {
+    tokio::pin!(write);
+    let e = loop {
+        tokio::select! {
+            biased;
+            r = &mut write => match r {
+                Ok(()) => return Ok(()),
+                Err(e) => break e,
+            },
+            f = incoming.recv() => heard(f, stats)?,
+        }
+    };
+    Err(explain(incoming, e).await)
+}
+
 async fn cancelled(cancel: &mut watch::Receiver<bool>) {
     loop {
         if *cancel.borrow_and_update() {
@@ -457,46 +488,33 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
                     let _ = out.send(&stop_msg(quitting.load(Ordering::Relaxed))).await;
                     return Err(Failure::Cancelled { by_peer: false });
                 }
-                f = incoming.recv() => match f {
-                    Some(Ok(Frame::Msg(Msg::Progress { bytes }))) => stats.bytes.store(bytes, Ordering::Relaxed),
-                    Some(Ok(Frame::Msg(m))) => return Err(peer_message(m)),
-                    Some(Ok(Frame::Data(_))) => return Err(Failure::Protocol("data from the receiver".into())),
-                    Some(Err(e)) => return Err(Failure::Connection(e)),
-                    None => return Err(Failure::Connection(io::ErrorKind::UnexpectedEof.into())),
-                },
+                f = incoming.recv() => heard(f, stats)?,
                 evt = disk.recv() => {
-                    let r = match evt {
-                        Some(ReadEvt::Start { index, offset }) => out.msg(&Msg::FileStart { index, offset }).await,
+                    match evt {
+                        Some(ReadEvt::Start { index, offset }) => write_listening(out.msg(&Msg::FileStart { index, offset }), incoming, stats).await?,
                         Some(ReadEvt::Chunk(buf)) => {
-                            let r = out.data(&buf).await;
+                            write_listening(out.data(&buf), incoming, stats).await?;
                             pool.put(buf);
-                            r
                         }
                         Some(ReadEvt::End(sha256)) => {
                             stats.files.fetch_add(1, Ordering::Relaxed);
-                            out.msg(&Msg::FileEnd { sha256 }).await
+                            write_listening(out.msg(&Msg::FileEnd { sha256 }), incoming, stats).await?;
                         }
                         Some(ReadEvt::Small(files, frames)) => {
-                            let r = out.w.write_all(&frames).await;
+                            write_listening(out.w.write_all(&frames), incoming, stats).await?;
                             pool.put(frames);
                             stats.files.fetch_add(files, Ordering::Relaxed);
-                            r
                         }
                         Some(ReadEvt::Failed(why)) => {
                             let _ = out.send(&Msg::Abort { reason: AbortReason::ReadFailed, detail: why.clone() }).await;
                             return Err(Failure::Local(AbortReason::ReadFailed, why));
                         }
                         None => break,
-                    };
-                    if let Err(e) = r {
-                        return Err(explain(incoming, e).await);
                     }
                 }
             }
         }
-        if let Err(e) = out.send(&Msg::Done).await {
-            return Err(explain(incoming, e).await);
-        }
+        write_listening(out.send(&Msg::Done), incoming, stats).await?;
         // The receiver verifies and moves everything into place, then says Complete. It reads
         // nothing more from here, so a cancel now would only call "Cancelled" what gets there
         // anyway: Cancel goes from the screen, and only quitting stops waiting.

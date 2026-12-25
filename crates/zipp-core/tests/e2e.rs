@@ -555,6 +555,10 @@ fn relay_that_drops(to: u16, cut_after: u64, both: bool) -> u16 {
                     }
                     moved += n as u64;
                     if moved >= limit {
+                        if !both {
+                            // Until the sender has filled the line and is waiting to write more.
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
                         let _ = c.shutdown(Shutdown::Both);
                         if both {
                             let _ = s.shutdown(Shutdown::Both);

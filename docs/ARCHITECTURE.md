@@ -257,7 +257,8 @@ bytes)] }`. The sender checks each point and starts those files from there.
 Both sides hash the part already transferred from their own copy, so the final SHA-256 still
 covers the whole file; a damaged partial fails the check rather than producing a damaged file.
 The record is used only if everything is still where it was left and at least that long (files
-that hadn't started yet were never created, and start from nothing).
+that hadn't started yet were never created, and start from nothing). The check for free space
+counts the room those files already take, which can be their whole size.
 A send whose connection drops after the receiver accepted doesn't give up at once: it shows
 "reconnecting" and tries again after 2, 5, 10, 20 and 30 s. The receiver accepts an attempt
 that carries on from a record written to in the last 10 minutes without asking again: the

@@ -3163,6 +3163,13 @@ async fn check_answer(inner: &Inner, from: &DeviceId, fingerprint: &str, offer: 
     }
 }
 
+/// The room a transfer's kept data already has on the disk: for each file, what it takes or what
+/// arrived of it, whichever is more, and never more than the file needs.
+fn room_held(plan: &Plan, held: &[u64], entries: &[Entry]) -> u64 {
+    let files = plan.paths.iter().zip(held).zip(entries).filter(|(_, e)| e.kind == proto::EntryKind::File);
+    files.map(|((path, &held), e)| crate::fsx::room_taken(path).max(held).min(e.size)).sum()
+}
+
 /// `pass`: the secret of a receive-once code this device showed and the sender read, which lets it
 /// in without asking.
 /// `check`: only asked whether it's here ([`Msg::Check`]): whether the rest may follow, and
@@ -3370,8 +3377,15 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
             inner.partials.lock().unwrap().release(&record(held.clone(), false));
         }
     };
-    let needed = plan.total_bytes.saturating_sub(resume_from).saturating_add(SPACE_MARGIN);
-    if let Some(free) = crate::fsx::free_space(&dest)
+    let mut needed = plan.total_bytes.saturating_sub(resume_from).saturating_add(SPACE_MARGIN);
+    let free = crate::fsx::free_space(&dest);
+    if resume_from > 0 && free.is_some_and(|f| f < needed) {
+        // Files begun last time took their whole room then, not just what arrived of them.
+        let (p, h, o) = (plan.clone(), held.clone(), offer.clone());
+        let have = tokio::task::spawn_blocking(move || room_held(&p, &h, &o.entries)).await.unwrap_or(resume_from);
+        needed = plan.total_bytes.saturating_sub(have).saturating_add(SPACE_MARGIN);
+    }
+    if let Some(free) = free
         && free < needed
     {
         shelve(&inner);

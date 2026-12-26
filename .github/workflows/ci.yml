@@ -56,6 +56,11 @@ jobs:
           restore-keys: test-${{ runner.os }}-rust${{ env.RUST_VERSION }}-
 
       - name: Test
+        # GitHub's own temporary folder has a shortened name (RUNNER~1), which Windows gives back in
+        # full, so a test that compares the two fails there.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: cargo test -p zipp-core -p zipp-ui -p zipp-windows -p zipp-cli --locked
 
       # Also when a test failed, so that one run shows everything there is to fix.

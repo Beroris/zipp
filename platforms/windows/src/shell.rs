@@ -75,9 +75,9 @@ pub fn set_menu_theme(dark: bool) {
     // Windows' own apps use them for dark context menus. Where they're missing, menus stay light.
     type SetMode = unsafe extern "system" fn(i32) -> i32;
     type Flush = unsafe extern "system" fn();
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
     unsafe {
-        let Ok(lib) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        let Ok(lib) = crate::system::load_library(w!("uxtheme.dll")) else { return };
         let (Some(set), Some(flush)) = (GetProcAddress(lib, PCSTR(135 as *const u8)), GetProcAddress(lib, PCSTR(136 as *const u8))) else { return };
         let set: SetMode = std::mem::transmute(set);
         let flush: Flush = std::mem::transmute(flush);
@@ -420,6 +420,7 @@ impl Shell for WinShell {
 
     fn style_window(&self, window: &slint::Window, dark: bool, background: Rgb) {
         let Some(h) = hwnd(window) else { return };
+        crate::repaint::watch(h, window);
         set_attr(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark));
         // A contrast theme colours the title bar itself.
         if self.high_contrast().is_some() {
@@ -446,6 +447,7 @@ impl Shell for WinShell {
 
     fn style_card(&self, window: &slint::Window) {
         let Some(h) = hwnd(window) else { return };
+        crate::repaint::watch(h, window);
         let dark = dark();
         set_attr(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark));
         set_attr(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);

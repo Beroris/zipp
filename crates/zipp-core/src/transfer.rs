@@ -23,6 +23,16 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 /// Chunks queued between disk and network, per transfer.
 pub const QUEUE: usize = 4;
+/// Files up to this size go many at a time between disk and network, on both sides: handing each
+/// one over alone costs more than reading it.
+const SMALL: usize = 32 * 1024;
+/// A batch of small things is handed over once it holds this much, or has waited this long.
+const BATCH: usize = 128 * 1024;
+const BATCH_WAIT: Duration = Duration::from_millis(20);
+/// Most commands in one batch for the disk, however little they hold (empty files, say).
+const BATCH_CMDS: usize = 512;
+/// A connection that has brought nothing for this long, with its sender back on another, is dead.
+const QUIET_LINE: Duration = Duration::from_secs(1);
 /// How often the receiver reports what it has written.
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
@@ -63,7 +73,8 @@ const STILL_SAVING_EVERY: Duration = Duration::from_secs(5);
 /// Interfaces tell it apart by this, to say it more softly than a failure.
 pub const UNCONFIRMED: &str = "Not confirmed, so it may have arrived. Check to find out";
 
-/// Reusable data buffers.
+/// Reusable data buffers. One comes back with whatever was in it last, at whatever length:
+/// `resize` it and fill it, so a full one is never zeroed just to be written over.
 #[derive(Default)]
 pub struct Pool {
     free: Mutex<Vec<Vec<u8>>>,
@@ -73,10 +84,9 @@ impl Pool {
     pub fn get(&self) -> Vec<u8> {
         self.free.lock().unwrap().pop().unwrap_or_else(|| Vec::with_capacity(DATA_CHUNK))
     }
-    pub fn put(&self, mut buf: Vec<u8>) {
+    pub fn put(&self, buf: Vec<u8>) {
         let mut free = self.free.lock().unwrap();
-        if free.len() < QUEUE * 2 + 4 && buf.capacity() <= proto::MAX_DATA as usize {
-            buf.clear();
+        if free.len() < QUEUE * 2 + 4 && (DATA_CHUNK..=proto::MAX_DATA as usize).contains(&buf.capacity()) {
             free.push(buf);
         }
     }
@@ -104,7 +114,8 @@ where
                     return Err(wire::WireError::TooLong { kind, len, max }.into());
                 }
                 if kind == proto::kind::DATA {
-                    let mut buf = pool.get();
+                    // A small file's contents wait with many others, so they take only their size.
+                    let mut buf = if len as usize <= SMALL { Vec::with_capacity(len as usize) } else { pool.get() };
                     wire::read_payload(&mut r, len, &mut buf).await?;
                     Ok(Frame::Data(buf))
                 } else {
@@ -184,7 +195,7 @@ impl std::fmt::Display for Failure {
                         let what = if *r == AbortReason::ReadFailed { "The other device couldn't read a file" } else { "The other device couldn't save a file" };
                         return if d.is_empty() { f.write_str(what) } else { write!(f, "{what}: {d}") };
                     }
-                    AbortReason::DiskFull => return f.write_str("Not enough space on the receiving device"),
+                    AbortReason::DiskFull => return f.write_str(if there { "Not enough space on the receiving device" } else { "Not enough space on this device" }),
                     _ => {}
                 }
                 let what = match r {
@@ -248,6 +259,37 @@ async fn explain(incoming: &mut mpsc::Receiver<io::Result<Frame>>, e: io::Error)
     }
 }
 
+/// What the receiver says while files are still going across: how far it has got, or that it's over.
+fn heard(f: Option<io::Result<Frame>>, stats: &Stats) -> Result<(), Failure> {
+    match f {
+        Some(Ok(Frame::Msg(Msg::Progress { bytes }))) => {
+            stats.bytes.store(bytes, Ordering::Relaxed);
+            Ok(())
+        }
+        Some(Ok(Frame::Msg(m))) => Err(peer_message(m)),
+        Some(Ok(Frame::Data(_))) => Err(Failure::Protocol("data from the receiver".into())),
+        Some(Err(e)) => Err(Failure::Connection(e)),
+        None => Err(Failure::Connection(io::ErrorKind::UnexpectedEof.into())),
+    }
+}
+
+/// Writes, still listening: with the line full, a write can wait for good on a receiver that has
+/// already hung up or said to stop.
+async fn write_listening(write: impl Future<Output = io::Result<()>>, incoming: &mut mpsc::Receiver<io::Result<Frame>>, stats: &Stats) -> Result<(), Failure> {
+    tokio::pin!(write);
+    let e = loop {
+        tokio::select! {
+            biased;
+            r = &mut write => match r {
+                Ok(()) => return Ok(()),
+                Err(e) => break e,
+            },
+            f = incoming.recv() => heard(f, stats)?,
+        }
+    };
+    Err(explain(incoming, e).await)
+}
+
 async fn cancelled(cancel: &mut watch::Receiver<bool>) {
     loop {
         if *cancel.borrow_and_update() {
@@ -271,7 +313,57 @@ enum ReadEvt {
     Start { index: u32, offset: u64 },
     Chunk(Vec<u8>),
     End([u8; 32]),
+    /// Whole small files, already framed for the wire: how many, and their frames.
+    Small(u64, Vec<u8>),
     Failed(String),
+}
+
+fn put_frame(frames: &mut Vec<u8>, m: &Msg, scratch: &mut Vec<u8>) {
+    scratch.clear();
+    m.encode(scratch);
+    frames.extend_from_slice(&wire::header(m.kind(), scratch.len()));
+    frames.extend_from_slice(scratch);
+}
+
+/// Small files on their way out, framed as they'd be one at a time.
+struct Batch {
+    files: u64,
+    frames: Vec<u8>,
+    since: Instant,
+}
+
+impl Batch {
+    fn new(pool: &Pool) -> Batch {
+        let mut frames = pool.get();
+        frames.clear();
+        Batch { files: 0, frames, since: Instant::now() }
+    }
+
+    fn add(&mut self, index: u32, data: &[u8], sha256: [u8; 32], scratch: &mut Vec<u8>) {
+        if self.files == 0 {
+            self.since = Instant::now();
+        }
+        put_frame(&mut self.frames, &Msg::FileStart { index, offset: 0 }, scratch);
+        if !data.is_empty() {
+            self.frames.extend_from_slice(&wire::header(proto::kind::DATA, data.len()));
+            self.frames.extend_from_slice(data);
+        }
+        put_frame(&mut self.frames, &Msg::FileEnd { sha256 }, scratch);
+        self.files += 1;
+    }
+
+    fn full(&self) -> bool {
+        self.frames.len() >= BATCH || self.files > 0 && self.since.elapsed() >= BATCH_WAIT
+    }
+
+    /// Sends what's here, if anything; false once nobody wants it.
+    fn hand_over(&mut self, tx: &mpsc::Sender<ReadEvt>, pool: &Pool) -> bool {
+        if self.files == 0 {
+            return true;
+        }
+        let full = std::mem::replace(self, Batch::new(pool));
+        tx.blocking_send(ReadEvt::Small(full.files, full.frames)).is_ok()
+    }
 }
 
 fn open_for_reading(path: &PathBuf) -> io::Result<std::fs::File> {
@@ -303,6 +395,8 @@ fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> io::Result<usize> {
 }
 
 fn read_files(jobs: Vec<FileJob>, tx: mpsc::Sender<ReadEvt>, pool: Arc<Pool>) {
+    let mut batch = Batch::new(&pool);
+    let (mut small, mut scratch) = (vec![0u8; SMALL], Vec::with_capacity(64));
     for job in jobs {
         let fail = |msg: String| {
             let _ = tx.blocking_send(ReadEvt::Failed(msg));
@@ -312,25 +406,41 @@ fn read_files(jobs: Vec<FileJob>, tx: mpsc::Sender<ReadEvt>, pool: Arc<Pool>) {
             Ok(f) => f,
             Err(e) => return fail(format!("{name}: {}", crate::plain_error(&e))),
         };
-        if tx.blocking_send(ReadEvt::Start { index: job.index, offset: job.offset }).is_err() {
+        if job.offset == 0 && job.size <= SMALL as u64 {
+            let data = &mut small[..job.size as usize];
+            match read_full(&mut f, data) {
+                Ok(n) if n == data.len() => {}
+                Ok(_) => return fail(format!("{name}: it got shorter while it was being sent")),
+                Err(e) => return fail(format!("{name}: {}", crate::plain_error(&e))),
+            }
+            let mut sha = [0u8; 32];
+            sha.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, data).as_ref());
+            batch.add(job.index, data, sha, &mut scratch);
+            if batch.full() && !batch.hand_over(&tx, &pool) {
+                return;
+            }
+            continue;
+        }
+        // Files go across in order, so the small ones before this go first.
+        if !batch.hand_over(&tx, &pool) || tx.blocking_send(ReadEvt::Start { index: job.index, offset: job.offset }).is_err() {
             return;
         }
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
         // Resuming: hash the part the receiver already holds, from our copy. The receiver
         // checked its part the same way, so the final hashes still cover the whole file.
         let mut skip = job.offset;
-        let mut scratch = pool.get();
+        let mut held = pool.get();
         while skip > 0 {
             let want = skip.min(DATA_CHUNK as u64) as usize;
-            scratch.resize(want, 0);
-            match read_full(&mut f, &mut scratch) {
-                Ok(n) if n == want => hash.update(&scratch),
+            held.resize(want, 0);
+            match read_full(&mut f, &mut held) {
+                Ok(n) if n == want => hash.update(&held),
                 Ok(_) => return fail(format!("{name}: it got shorter while it was being sent")),
                 Err(e) => return fail(format!("{name}: {}", crate::plain_error(&e))),
             }
             skip -= want as u64;
         }
-        pool.put(scratch);
+        pool.put(held);
         let mut left = job.size - job.offset;
         while left > 0 {
             let want = left.min(DATA_CHUNK as u64) as usize;
@@ -353,6 +463,13 @@ fn read_files(jobs: Vec<FileJob>, tx: mpsc::Sender<ReadEvt>, pool: Arc<Pool>) {
             return;
         }
     }
+    batch.hand_over(&tx, &pool);
+}
+
+/// Tells the receiver it's over, if the line takes it soon: a full one may never, with a receiver
+/// that has stopped reading.
+async fn say_stopped<W: AsyncWrite + Unpin>(out: &mut Out<W>, m: &Msg) {
+    let _ = tokio::time::timeout(Duration::from_secs(10), out.send(m)).await;
 }
 
 /// Streams `jobs` (in entry order) and waits until the receiver confirms it has everything.
@@ -374,43 +491,36 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
             tokio::select! {
                 biased;
                 _ = cancelled(cancel) => {
-                    let _ = out.send(&stop_msg(quitting.load(Ordering::Relaxed))).await;
+                    say_stopped(out, &stop_msg(quitting.load(Ordering::Relaxed))).await;
                     return Err(Failure::Cancelled { by_peer: false });
                 }
-                f = incoming.recv() => match f {
-                    Some(Ok(Frame::Msg(Msg::Progress { bytes }))) => stats.bytes.store(bytes, Ordering::Relaxed),
-                    Some(Ok(Frame::Msg(m))) => return Err(peer_message(m)),
-                    Some(Ok(Frame::Data(_))) => return Err(Failure::Protocol("data from the receiver".into())),
-                    Some(Err(e)) => return Err(Failure::Connection(e)),
-                    None => return Err(Failure::Connection(io::ErrorKind::UnexpectedEof.into())),
-                },
+                f = incoming.recv() => heard(f, stats)?,
                 evt = disk.recv() => {
-                    let r = match evt {
-                        Some(ReadEvt::Start { index, offset }) => out.msg(&Msg::FileStart { index, offset }).await,
+                    match evt {
+                        Some(ReadEvt::Start { index, offset }) => write_listening(out.msg(&Msg::FileStart { index, offset }), incoming, stats).await?,
                         Some(ReadEvt::Chunk(buf)) => {
-                            let r = out.data(&buf).await;
+                            write_listening(out.data(&buf), incoming, stats).await?;
                             pool.put(buf);
-                            r
                         }
                         Some(ReadEvt::End(sha256)) => {
                             stats.files.fetch_add(1, Ordering::Relaxed);
-                            out.msg(&Msg::FileEnd { sha256 }).await
+                            write_listening(out.msg(&Msg::FileEnd { sha256 }), incoming, stats).await?;
+                        }
+                        Some(ReadEvt::Small(files, frames)) => {
+                            write_listening(out.w.write_all(&frames), incoming, stats).await?;
+                            pool.put(frames);
+                            stats.files.fetch_add(files, Ordering::Relaxed);
                         }
                         Some(ReadEvt::Failed(why)) => {
-                            let _ = out.send(&Msg::Abort { reason: AbortReason::ReadFailed, detail: why.clone() }).await;
+                            say_stopped(out, &Msg::Abort { reason: AbortReason::ReadFailed, detail: why.clone() }).await;
                             return Err(Failure::Local(AbortReason::ReadFailed, why));
                         }
                         None => break,
-                    };
-                    if let Err(e) = r {
-                        return Err(explain(incoming, e).await);
                     }
                 }
             }
         }
-        if let Err(e) = out.send(&Msg::Done).await {
-            return Err(explain(incoming, e).await);
-        }
+        write_listening(out.send(&Msg::Done), incoming, stats).await?;
         // The receiver verifies and moves everything into place, then says Complete. It reads
         // nothing more from here, so a cancel now would only call "Cancelled" what gets there
         // anyway: Cancel goes from the screen, and only quitting stops waiting.
@@ -433,14 +543,14 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
                     asked = true;
                     let quit = quitting.load(Ordering::Relaxed);
                     if quit || stalled {
-                        let _ = out.send(&stop_msg(quit)).await;
+                        say_stopped(out, &stop_msg(quit)).await;
                         return Err(if quit { Failure::Cancelled { by_peer: false } } else { Failure::Unconfirmed });
                     }
                 }
                 _ = &mut patience, if !stalled => {
                     stalled = true;
                     if asked {
-                        let _ = out.send(&stop_msg(false)).await;
+                        say_stopped(out, &stop_msg(false)).await;
                         return Err(Failure::Unconfirmed);
                     }
                     // Stop waiting comes on, whether it's still saving over there or has gone quiet.
@@ -454,7 +564,7 @@ pub async fn send_files<W: AsyncWrite + Unpin>(
                     }
                 }
                 _ = &mut give_up => {
-                    let _ = out.send(&stop_msg(false)).await;
+                    say_stopped(out, &stop_msg(false)).await;
                     return Err(Failure::Unconfirmed);
                 }
                 f = incoming.recv() => match f {
@@ -490,6 +600,13 @@ enum WriteCmd {
     Start(u32, u64),
     Chunk(Vec<u8>),
     End([u8; 32]),
+}
+
+/// Commands collecting for the disk thread, and the bytes of contents they hold.
+#[derive(Default)]
+struct Waiting {
+    cmds: Vec<WriteCmd>,
+    bytes: usize,
 }
 
 /// Bytes on disk for each entry of a transfer being received, kept up to date by the disk
@@ -565,7 +682,7 @@ type WriteResult = Result<(), (AbortReason, String)>;
 
 /// `resuming`: the partial items are left over from an earlier attempt of this same transfer,
 /// so folders and files that already exist are this transfer's own.
-fn write_files(paths: Vec<PathBuf>, entries: Vec<Entry>, mut rx: mpsc::Receiver<WriteCmd>, stats: Arc<Stats>, pool: Arc<Pool>, held: Arc<Held>, resuming: bool) -> WriteResult {
+fn write_files(paths: Vec<PathBuf>, entries: Vec<Entry>, mut rx: mpsc::Receiver<Vec<WriteCmd>>, stats: Arc<Stats>, pool: Arc<Pool>, held: Arc<Held>, resuming: bool) -> WriteResult {
     let err = |e: io::Error, p: &PathBuf| (classify(&e), format!("{}: {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), crate::plain_error(&e)));
     // Folders first. create_dir (not create_dir_all) fails if anything is already there, so
     // this transfer only ever writes inside folders it made itself.
@@ -585,64 +702,66 @@ fn write_files(paths: Vec<PathBuf>, entries: Vec<Entry>, mut rx: mpsc::Receiver<
         written: u64,
     }
     let mut cur: Option<Current> = None;
-    while let Some(cmd) = rx.blocking_recv() {
-        match cmd {
-            WriteCmd::Start(index, offset) => {
-                let index = index as usize;
-                let path = &paths[index];
-                let size = entries[index].size;
-                let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-                let file = if offset > 0 {
-                    // Carry on from an earlier attempt: hash what's there, then append.
-                    use std::io::Seek;
-                    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|x| err(x, path))?;
-                    hash_prefix(&mut f, offset, &mut hash, &pool).map_err(|x| (AbortReason::IntegrityFailed, x.to_string()))?;
-                    f.seek(io::SeekFrom::Start(offset)).map_err(|x| err(x, path))?;
-                    f
-                } else if resuming {
-                    // Started last time but nothing kept: begin again, in our own partial item.
-                    std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path).map_err(|x| err(x, path))?
-                } else {
-                    // create_new: never open, and so never write through, something already there.
-                    std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|x| err(x, path))?
-                };
-                if size > 1 << 20 && offset == 0 {
-                    // Reserve the space now: a full disk is reported at the start, not 9 GB in.
-                    file.set_len(size).map_err(|x| err(x, path))?;
+    while let Some(cmds) = rx.blocking_recv() {
+        for cmd in cmds {
+            match cmd {
+                WriteCmd::Start(index, offset) => {
+                    let index = index as usize;
+                    let path = &paths[index];
+                    let size = entries[index].size;
+                    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+                    let file = if offset > 0 {
+                        // Carry on from an earlier attempt: hash what's there, then append.
+                        use std::io::Seek;
+                        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|x| err(x, path))?;
+                        hash_prefix(&mut f, offset, &mut hash, &pool).map_err(|x| (AbortReason::IntegrityFailed, x.to_string()))?;
+                        f.seek(io::SeekFrom::Start(offset)).map_err(|x| err(x, path))?;
+                        f
+                    } else if resuming {
+                        // Started last time but nothing kept: begin again, in our own partial item.
+                        std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path).map_err(|x| err(x, path))?
+                    } else {
+                        // create_new: never open, and so never write through, something already there.
+                        std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|x| err(x, path))?
+                    };
+                    if size > 1 << 20 && offset == 0 {
+                        // Reserve the space now: a full disk is reported at the start, not 9 GB in.
+                        crate::fsx::reserve(&file, size).map_err(|x| err(x, path))?;
+                    }
+                    // From another computer, said as a download's is; it goes with the file when
+                    // it's moved into place. Each time, so one carried on from an earlier attempt
+                    // is marked too.
+                    crate::fsx::mark_from_elsewhere(path);
+                    cur = Some(Current { index, file, hash, written: offset });
                 }
-                // From another computer, said as a download's is; it goes with the file when
-                // it's moved into place. Each time, so one carried on from an earlier attempt
-                // is marked too.
-                crate::fsx::mark_from_elsewhere(path);
-                cur = Some(Current { index, file, hash, written: offset });
-            }
-            WriteCmd::Chunk(buf) => {
-                let c = cur.as_mut().ok_or((AbortReason::Protocol, "data outside a file".to_owned()))?;
-                c.file.write_all(&buf).map_err(|x| err(x, &paths[c.index]))?;
-                c.hash.update(&buf);
-                c.written += buf.len() as u64;
-                held.set(c.index, c.written);
-                stats.bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
-                pool.put(buf);
-            }
-            WriteCmd::End(sha) => {
-                let c = cur.take().ok_or((AbortReason::Protocol, "end outside a file".to_owned()))?;
-                let path = &paths[c.index];
-                if c.hash.finish().as_ref() != sha {
-                    return Err((AbortReason::IntegrityFailed, path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                WriteCmd::Chunk(buf) => {
+                    let c = cur.as_mut().ok_or((AbortReason::Protocol, "data outside a file".to_owned()))?;
+                    c.file.write_all(&buf).map_err(|x| err(x, &paths[c.index]))?;
+                    c.hash.update(&buf);
+                    c.written += buf.len() as u64;
+                    held.set(c.index, c.written);
+                    stats.bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                    pool.put(buf);
                 }
-                if c.written != entries[c.index].size {
-                    // Can't happen: the network side counts bytes too.
-                    return Err((AbortReason::Protocol, "file size mismatch".to_owned()));
+                WriteCmd::End(sha) => {
+                    let c = cur.take().ok_or((AbortReason::Protocol, "end outside a file".to_owned()))?;
+                    let path = &paths[c.index];
+                    if c.hash.finish().as_ref() != sha {
+                        return Err((AbortReason::IntegrityFailed, path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                    }
+                    if c.written != entries[c.index].size {
+                        // Can't happen: the network side counts bytes too.
+                        return Err((AbortReason::Protocol, "file size mismatch".to_owned()));
+                    }
+                    if let Some(ms) = entries[c.index].modified
+                        && ms >= 0
+                    {
+                        let _ = c.file.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(ms as u64));
+                    }
+                    drop(c.file);
+                    stats.files.fetch_add(1, Ordering::Relaxed);
+                    stats.landed.lock().unwrap().push(c.index as u32);
                 }
-                if let Some(ms) = entries[c.index].modified
-                    && ms >= 0
-                {
-                    let _ = c.file.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(ms as u64));
-                }
-                drop(c.file);
-                stats.files.fetch_add(1, Ordering::Relaxed);
-                stats.landed.lock().unwrap().push(c.index as u32);
             }
         }
     }
@@ -695,6 +814,9 @@ pub fn remove_partials(plan: &Plan) {
 /// is where each file must start. On failure the partial files are removed, unless
 /// [`keeps_partials`] says they're worth keeping for another attempt.
 ///
+/// `replaced` is notified while the same sender waits on another connection to carry on with this
+/// transfer: if nothing has come over this one for QUIET_LINE, it's dead, and stops as dropped.
+///
 /// `mark` is told `false` once everything has arrived and is about to be put in place (and
 /// says whether it may be), and `true` once it's there, before the sender is told so: a sender
 /// trying again meanwhile (it never heard) can be told it's there rather than sending it twice.
@@ -708,6 +830,7 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
     pool: Arc<Pool>,
     held: Arc<Held>,
     cancel: &mut watch::Receiver<bool>,
+    replaced: &tokio::sync::Notify,
     mark: &(dyn Fn(bool) -> bool + Sync),
 ) -> Result<Vec<PathBuf>, Failure> {
     let files: Vec<u32> = entries.iter().enumerate().filter(|(_, e)| e.kind == EntryKind::File).map(|(i, _)| i as u32).collect();
@@ -729,10 +852,11 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
 
     let mut wtx = Some(wtx);
     let mut done_rx = Some(done_rx);
-    // Hands a command to the disk thread; if the thread has stopped, returns its error.
-    async fn hand(wtx: &mut Option<mpsc::Sender<WriteCmd>>, done_rx: &mut Option<oneshot::Receiver<WriteResult>>, cmd: WriteCmd) -> Result<(), Failure> {
-        let tx = wtx.as_ref().expect("writer open");
-        if tx.send(cmd).await.is_ok() {
+    // Hands what's waiting to the disk thread; if the thread has stopped, returns its error.
+    async fn hand(wtx: &mut Option<mpsc::Sender<Vec<WriteCmd>>>, done_rx: &mut Option<oneshot::Receiver<WriteResult>>, waiting: &mut Waiting) -> Result<(), Failure> {
+        let Some(tx) = wtx.as_ref().filter(|_| !waiting.cmds.is_empty()) else { return Ok(()) };
+        waiting.bytes = 0;
+        if tx.send(std::mem::take(&mut waiting.cmds)).await.is_ok() {
             return Ok(());
         }
         *wtx = None;
@@ -742,9 +866,13 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
         })
     }
 
+    let mut waiting = Waiting::default();
+    let due = tokio::time::sleep(BATCH_WAIT);
+    tokio::pin!(due);
     let mut next = 0usize; // position in `files`
     let mut in_file: Option<u64> = None; // bytes still expected for the current file
     let mut last_progress = Instant::now();
+    let mut heard = Instant::now();
     let result: Result<(), Failure> = async {
         loop {
             let frame = tokio::select! {
@@ -753,17 +881,29 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
                     let _ = out.send(&stop_msg(held.quitting.load(Ordering::Relaxed))).await;
                     return Err(Failure::Cancelled { by_peer: false });
                 }
+                _ = &mut due, if !waiting.cmds.is_empty() => {
+                    hand(&mut wtx, &mut done_rx, &mut waiting).await?;
+                    continue;
+                }
                 f = incoming.recv() => f,
+                _ = replaced.notified() => {
+                    if heard.elapsed() < QUIET_LINE {
+                        continue;
+                    }
+                    return Err(Failure::Connection(io::ErrorKind::TimedOut.into()));
+                }
             };
+            heard = Instant::now();
+            let first = waiting.cmds.is_empty();
             match frame {
                 Some(Ok(Frame::Msg(Msg::FileStart { index, offset }))) => {
                     // Every file starts exactly where this side said it would: 0, or what it
                     // already holds.
                     if in_file.is_some() || files.get(next) != Some(&index) || offset != starts[index as usize] {
-                        return Err(Failure::Protocol(format!("unexpected file {index}")));
+                        return Err(Failure::Protocol("unexpected file".into()));
                     }
                     in_file = Some(sizes[index as usize] - offset);
-                    hand(&mut wtx, &mut done_rx, WriteCmd::Start(index, offset)).await?;
+                    waiting.cmds.push(WriteCmd::Start(index, offset));
                 }
                 Some(Ok(Frame::Data(buf))) => {
                     let left = in_file.ok_or_else(|| Failure::Protocol("data outside a file".into()))?;
@@ -772,7 +912,8 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
                         return Err(Failure::Protocol("more data than the file's size".into()));
                     }
                     in_file = Some(left - n);
-                    hand(&mut wtx, &mut done_rx, WriteCmd::Chunk(buf)).await?;
+                    waiting.bytes += buf.len();
+                    waiting.cmds.push(WriteCmd::Chunk(buf));
                 }
                 Some(Ok(Frame::Msg(Msg::FileEnd { sha256 }))) => {
                     if in_file != Some(0) {
@@ -780,17 +921,23 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
                     }
                     in_file = None;
                     next += 1;
-                    hand(&mut wtx, &mut done_rx, WriteCmd::End(sha256)).await?;
+                    waiting.cmds.push(WriteCmd::End(sha256));
                 }
                 Some(Ok(Frame::Msg(Msg::Done))) => {
                     if in_file.is_some() || next != files.len() {
                         return Err(Failure::Protocol("finished before every file arrived".into()));
                     }
+                    hand(&mut wtx, &mut done_rx, &mut waiting).await?;
                     return Ok(());
                 }
                 Some(Ok(Frame::Msg(m))) => return Err(peer_message(m)),
                 Some(Err(e)) => return Err(Failure::Connection(e)),
                 None => return Err(Failure::Connection(io::ErrorKind::UnexpectedEof.into())),
+            }
+            if waiting.bytes >= BATCH || waiting.cmds.len() >= BATCH_CMDS {
+                hand(&mut wtx, &mut done_rx, &mut waiting).await?;
+            } else if first {
+                due.as_mut().reset(tokio::time::Instant::now() + BATCH_WAIT);
             }
             if last_progress.elapsed() >= PROGRESS_EVERY {
                 last_progress = Instant::now();
@@ -807,6 +954,13 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
         stats.finishing.store(true, Ordering::Relaxed);
     }
 
+    // What arrived before the line dropped is written too, so it's there to carry on from. (If
+    // the disk thread has stopped, its own reason comes back below.)
+    if !waiting.cmds.is_empty()
+        && let Some(tx) = &wtx
+    {
+        let _ = tx.send(std::mem::take(&mut waiting.cmds)).await;
+    }
     // Let the disk thread finish (or stop), then act on what it says.
     drop(wtx.take());
     let bytes = stats.bytes.load(Ordering::Relaxed);
@@ -898,5 +1052,7 @@ mod tests {
         assert_eq!(there.to_string(), "The other device couldn't save a file");
         let full = Failure::PeerAborted(AbortReason::DiskFull, "x".into());
         assert_eq!(full.to_string(), "Not enough space on the receiving device");
+        let full = Failure::Local(AbortReason::DiskFull, "x".into());
+        assert_eq!(full.to_string(), "Not enough space on this device");
     }
 }

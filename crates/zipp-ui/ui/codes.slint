@@ -343,7 +343,7 @@ component ShareView inherits VerticalLayout {
         // On a computer it's said under the tabs, where the other tabs say what theirs do. What
         // happened to the link (the network changed, say) is said in its place.
         if Theme.touch: Text {
-            text: App.share-problem != "" ? App.share-problem : "Opens in any browser on this network, until you stop sharing.";
+            text: App.share-problem != "" ? App.share-problem + " The link isn't encrypted." : "Opens in any browser on this network, until you stop sharing. It isn't encrypted, unlike sending to a device.";
             color: App.share-problem != "" ? Theme.text : Theme.secondary;
             font-size: Theme.small;
             horizontal-alignment: center;
@@ -359,7 +359,7 @@ component ShareView inherits VerticalLayout {
         Text { text: "For someone without Zipp"; color: Theme.text; font-size: Theme.heading; font-weight: 500; horizontal-alignment: center; }
         Rectangle { height: 6px; }
         Text {
-            text: "Their phone's browser downloads the files straight from this device, over your network. Nothing goes through the internet.";
+            text: "Their phone's browser downloads the files straight from this device, over your network. Nothing goes through the internet, but it isn't encrypted.";
             color: Theme.secondary;
             font-size: Theme.small;
             horizontal-alignment: center;
@@ -500,17 +500,18 @@ export component CodeSheet inherits Panel {
                 // What happened to the link on show (the network changed, say), in place of what
                 // the tab does, read out as it happens.
                 // Whole, over two lines if need be; and a try at sharing more that didn't work,
-                // while this link still does, with its way to try again.
+                // while this link still does, with its way to try again. That it isn't encrypted is
+                // still said.
                 if !Theme.touch && root.said && App.code-tab == 2 && App.share-problem != "": VerticalLayout {
                     spacing: 4px;
                     HorizontalLayout {
                         spacing: 6px;
                         alignment: center;
                         accessible-role: text;
-                        accessible-label: App.share-problem;
+                        accessible-label: App.share-problem + " The link isn't encrypted.";
                         accessible-live-region: polite;
                         Icon { d: Icons.warning; size: 13px; color: Theme.warning; y: min((parent.height - self.height) / 2, 2px); }
-                        Text { text: App.share-problem; color: Theme.text; font-size: Theme.small; wrap: word-wrap; accessible-role: none; }
+                        Text { text: App.share-problem + " The link isn't encrypted."; color: Theme.text; font-size: Theme.small; wrap: word-wrap; accessible-role: none; }
                     }
                     if App.share-retry && !App.share-preparing: Centred {
                         Button { modal: App.requests.length == 0;
@@ -525,7 +526,7 @@ export component CodeSheet inherits Panel {
                 // What the one picked does, before anything else.
                 if !Theme.touch && root.said && !(App.code-tab == 2 && App.share-problem != ""): Text {
                     text: App.code-tab == 0 ? "Both can send to each other without asking."
-                        : App.code-tab == 2 ? "Opens in any browser on this network, until you stop sharing."
+                        : App.code-tab == 2 ? "Opens in any browser on this network. It isn't encrypted."
                         : root.short ? "One transfer, without asking."
                         : "One transfer, without asking. They don't join your devices.";
                     color: Theme.secondary;

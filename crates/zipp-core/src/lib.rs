@@ -10,6 +10,7 @@
 //! - [`names`]: turning names from the network into safe local file names.
 //! - [`manifest`]: walking what the user picked into a list of entries to offer.
 //! - [`transfer`]: streaming files in both directions with bounded memory.
+//! - [`pairing`]: the 8-digit code two people compare to know nobody is in between.
 //! - [`code`]: Zipp codes (QR codes), so a device that reads one can find this one and prove
 //!   it was in the room.
 //! - [`share`]: sharing files as a link a browser can open.
@@ -26,6 +27,7 @@ pub mod fsx;
 pub mod identity;
 pub mod manifest;
 pub mod names;
+pub mod pairing;
 pub mod proto;
 pub mod report;
 pub mod resume;
@@ -38,7 +40,11 @@ pub mod wire;
 /// Bumped when the wire format changes incompatibly. Peers refuse a different major version.
 pub const PROTOCOL_VERSION: u16 = 1;
 /// TLS ALPN identifier, so a stray TLS client (or a different protocol) fails the handshake.
-pub const ALPN: &[u8] = b"zipp/1";
+/// Two devices that both know this one make a code to compare ([`pairing`]).
+pub const ALPN: &[u8] = b"zipp/2";
+/// What versions up to 1.1 know. Everything works with them but the code: theirs could be faked
+/// by someone in the middle, so none is shown, and such a device can't be made one's own by it.
+pub const ALPN_OLD: &[u8] = b"zipp/1";
 /// The TCP port the receiver listens on when it's free. Discovery advertises the real port,
 /// so a busy port only matters for manual connections.
 pub const DEFAULT_PORT: u16 = 41820;

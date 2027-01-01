@@ -521,15 +521,25 @@ fn an_interrupted_transfer_carries_on_where_it_stopped() {
 /// A relay between two engines that cuts its first connection once `cut_after` bytes have gone
 /// through it, as Wi-Fi dropping out would, and passes later connections untouched.
 fn flaky_relay(to: u16, cut_after: u64) -> u16 {
+    relay_that_drops(to, to, cut_after, true)
+}
+
+/// The same, with later connections going to `then`; `both`: whether the receiving end is told too, or just hears nothing more, as when
+/// the sender walks out of range.
+fn relay_that_drops(to: u16, then: u16, cut_after: u64, both: bool) -> u16 {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener, TcpStream};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
+        let mut left_open = Vec::new();
         for (k, client) in listener.incoming().enumerate() {
             let Ok(client) = client else { return };
-            let Ok(server) = TcpStream::connect(("127.0.0.1", to)) else { return };
+            let Ok(server) = TcpStream::connect(("127.0.0.1", if k == 0 { to } else { then })) else { return };
             let limit = if k == 0 { cut_after } else { u64::MAX };
+            if k == 0 && !both {
+                left_open.push(server.try_clone().unwrap());
+            }
             let (mut back_from, mut back_to) = (server.try_clone().unwrap(), client.try_clone().unwrap());
             std::thread::spawn(move || {
                 let _ = std::io::copy(&mut back_from, &mut back_to);
@@ -545,8 +555,14 @@ fn flaky_relay(to: u16, cut_after: u64) -> u16 {
                     }
                     moved += n as u64;
                     if moved >= limit {
+                        if !both {
+                            // Until the sender has filled the line and is waiting to write more.
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
                         let _ = c.shutdown(Shutdown::Both);
-                        let _ = s.shutdown(Shutdown::Both);
+                        if both {
+                            let _ = s.shutdown(Shutdown::Both);
+                        }
                         return;
                     }
                 }
@@ -582,6 +598,171 @@ fn a_dropped_connection_reconnects_and_carries_on_by_itself() {
     assert_eq!(std::fs::read(b.downloads.join("film.bin")).unwrap(), std::fs::read(&src).unwrap());
     no_partials(&b.downloads);
     assert_eq!(kept_records(&b), 0);
+}
+
+/// A typed address is whoever answers there, but once somebody accepted, the rest is for them: not
+/// for another device that has the address when the line comes back.
+#[test]
+fn the_rest_goes_only_to_whoever_accepted() {
+    let (a, b, c) = (node("rest-a"), node("rest-b"), node("rest-c"));
+    let src = a.root.join("film.bin");
+    write_pattern(&src, 64 << 20, 9);
+    let relay = relay_that_drops(b.engine.port(), c.engine.port(), 16 << 20, true);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{relay}")), vec![src]);
+    let r = b.wait_incoming();
+    b.engine.respond(r.id, true);
+    // The line drops, and so does the first try at coming back: it found somebody else.
+    for _ in 0..2 {
+        let peer = a.wait("reconnecting", |e| match e {
+            Event::Transfer(i) if i.id == id && i.state.is_final() => panic!("ended: {i:?}"),
+            Event::Transfer(i) if i.id == id && i.state == TransferState::Reconnecting => i.peer.clone(),
+            _ => None,
+        });
+        assert_eq!(peer.id, b.identity.id);
+    }
+    a.engine.cancel(id);
+    a.wait_final(id);
+    assert!(!c.events.try_iter().any(|e| matches!(e, Event::Incoming(_))), "the other device was asked");
+}
+
+/// The sender knows the line dropped and is back in two seconds; the receiver's old connection
+/// just went quiet. It lets go of what it has at once, rather than when it's found dead.
+#[test]
+fn a_connection_gone_quiet_makes_way_for_the_sender_coming_back() {
+    let a = node("quiet-a");
+    let b = node("quiet-b");
+    let src = a.root.join("film.bin");
+    write_pattern(&src, 64 << 20, 9);
+    let relay = relay_that_drops(b.engine.port(), b.engine.port(), 16 << 20, false);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{relay}")), vec![src.clone()]);
+    let r = b.wait_incoming();
+    b.engine.respond(r.id, true);
+    let dropped = a.wait("reconnecting", |e| match e {
+        Event::Transfer(i) if i.id == id && i.state == TransferState::Reconnecting => Some(Instant::now()),
+        _ => None,
+    });
+    let resumed_at = b.wait_resumed(r.id);
+    let took = dropped.elapsed();
+    assert!(resumed_at > 0 && took < Duration::from_secs(8), "from {resumed_at} after {took:?}");
+    assert_eq!(a.wait_final(id).state, TransferState::Done);
+    assert_eq!(b.wait_any_final().state, TransferState::Done);
+    assert_eq!(std::fs::read(b.downloads.join("film.bin")).unwrap(), std::fs::read(&src).unwrap());
+    no_partials(&b.downloads);
+    assert_eq!(kept_records(&b), 0);
+}
+
+/// An address that swallows connections (a VPN that's off, say) comes before the one that works.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_address_that_never_answers_doesnt_hold_up_one_that_does() {
+    use std::net::{Ipv4Addr, SocketAddr};
+    let hole = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    hole.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+    hole.listen(0).unwrap();
+    let dead = hole.local_addr().unwrap().as_socket().unwrap();
+    // With its queue full, the system ignores any more.
+    let _waiting: Vec<_> = (0..4)
+        .map(|_| {
+            let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+            s.set_nonblocking(true).unwrap();
+            let _ = s.connect(&dead.into());
+            s
+        })
+        .collect();
+    let a = node("race-a");
+    let b = node("race-b");
+    let src = a.root.join("note.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let real = SocketAddr::from((Ipv4Addr::LOCALHOST, b.engine.port()));
+    let t = Instant::now();
+    let id = a.engine.send(Target::Pinned { id: b.engine.id(), addrs: vec![dead, real] }, vec![src]);
+    let r = b.wait_incoming();
+    assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    b.engine.respond(r.id, true);
+    assert_eq!(a.wait_final(id).state, TransferState::Done);
+}
+
+/// The same for one that takes the connection and then says nothing, as a VPN or proxy can.
+#[test]
+fn an_address_that_takes_the_call_and_says_nothing_doesnt_hold_up_another() {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    let mute = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let a = node("mute-a");
+    let b = node("mute-b");
+    let src = a.root.join("note.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let real = SocketAddr::from((Ipv4Addr::LOCALHOST, b.engine.port()));
+    let t = Instant::now();
+    let id = a.engine.send(Target::Pinned { id: b.engine.id(), addrs: vec![mute.local_addr().unwrap(), real] }, vec![src]);
+    let r = b.wait_incoming();
+    assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    b.engine.respond(r.id, true);
+    assert_eq!(a.wait_final(id).state, TransferState::Done);
+}
+
+/// With no way through at all, what's said is what an address answered, not that another was
+/// silent, though the silence is known last.
+#[test]
+fn a_real_answer_is_told_over_a_silent_address() {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    let mute = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    // Bound but not listening, so it refuses and nothing else can take the port.
+    let closed = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    closed.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+    let shut = closed.local_addr().unwrap().as_socket().unwrap();
+    let a = node("told-a");
+    let b = node("told-b");
+    let src = a.root.join("note.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let id = a.engine.send(Target::Pinned { id: b.engine.id(), addrs: vec![mute.local_addr().unwrap(), shut] }, vec![src]);
+    let end = a.wait_final(id).state;
+    assert!(matches!(&end, TransferState::Failed(why) if why.contains("isn't open")), "{end:?}");
+}
+
+/// So is there being no way to an address, known at once.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_way_to_an_address_is_told_over_a_silent_one() {
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    let mute = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    // Linux won't open a connection to the broadcast address, so nothing is sent.
+    let nowhere = SocketAddr::from((Ipv4Addr::BROADCAST, 9));
+    let a = node("nowhere-a");
+    let b = node("nowhere-b");
+    let src = a.root.join("note.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let id = a.engine.send(Target::Pinned { id: b.engine.id(), addrs: vec![mute.local_addr().unwrap(), nowhere] }, vec![src]);
+    let end = a.wait_final(id).state;
+    assert!(matches!(&end, TransferState::Failed(why) if why.contains("255.255.255.255")), "{end:?}");
+}
+
+/// Small files go many at a time and big ones in pieces: any mix of them lands as it was, in
+/// the names it had, including the longest a disk takes.
+#[test]
+fn small_and_big_files_in_any_order_arrive_intact() {
+    let a = node("mix-a");
+    let b = node("mix-b");
+    let dir = a.root.join("Mixed");
+    std::fs::create_dir_all(dir.join("inner")).unwrap();
+    let sizes = [0, 1, 32 * 1024 - 1, 32 * 1024, 32 * 1024 + 1, 0, 256 * 1024, 256 * 1024 + 1, 5, 700_000, 0, 0];
+    for k in 0..240u64 {
+        let at = if k % 3 == 0 { dir.join("inner") } else { dir.clone() };
+        write_pattern(&at.join(format!("{k:03}.bin")), sizes[k as usize % sizes.len()], k);
+    }
+    for k in 0..1500u64 {
+        std::fs::write(dir.join("inner").join(format!("empty {k}")), b"").unwrap();
+    }
+    let long = a.root.join(format!("{}.txt", "n".repeat(251)));
+    std::fs::write(&long, b"a long name").unwrap();
+    let id = a.engine.send(b.addr(), vec![dir.clone(), long.clone()]);
+    let r = b.wait_incoming();
+    b.engine.respond(r.id, true);
+    let done = a.wait_final(id);
+    assert_eq!(done.state, TransferState::Done, "{done:?}");
+    assert_eq!(b.wait_any_final().state, TransferState::Done);
+    assert_eq!(tree(&b.downloads.join("Mixed")), tree(&dir));
+    assert_eq!(std::fs::read(b.downloads.join(long.file_name().unwrap())).unwrap(), b"a long name");
+    no_partials(&b.downloads);
 }
 
 #[test]
@@ -739,13 +920,15 @@ fn a_sender_marked_as_mine_sends_without_asking() {
     // The first time, B asks, and both screens show the same code while it does.
     let id = a.engine.send(b.addr(), vec![src.clone()]);
     let r = b.wait_incoming();
+    b.engine.asking(r.id);
     let code = a.wait("the code while waiting", |e| match e {
         Event::Transfer(t) if t.id == id && t.state == TransferState::Waiting => t.code.clone(),
         _ => None,
     });
-    assert_eq!(r.code, code, "both screens show the same code");
-    assert_eq!(code.len(), 7);
+    assert_eq!(r.code.as_ref(), Some(&code), "both screens show the same code");
+    assert_eq!(code.len(), 9);
     assert!(!r.trusted);
+    b.engine.asking(r.id);
     b.engine.accept_as_mine(r.id);
     assert_eq!(a.wait_final(id).state, TransferState::Done);
     b.wait_any_final();
@@ -767,6 +950,150 @@ fn a_sender_marked_as_mine_sends_without_asking() {
     assert_eq!(a.wait_final(id).state, TransferState::Done);
     b.wait_any_final();
     assert!(b.engine.trusted().is_empty());
+}
+
+#[test]
+fn an_older_sender_gets_no_code_and_cant_be_marked_as_mine() {
+    let b = node("old-sender-b");
+    let port = b.engine.port();
+    let old = Identity::generate().unwrap();
+    let client = std::thread::spawn(move || raw::offer_as(port, &old, "x.txt", 1, None));
+    let r = b.wait_incoming();
+    assert_eq!(r.code, None, "its own code could be faked, so none is shown");
+    b.engine.asking(r.id);
+    b.engine.accept_as_mine(r.id);
+    let answer = client.join().unwrap();
+    assert!(matches!(answer, Some(Msg::Accept { .. })), "still accepted this once: {answer:?}");
+    b.wait_any_final();
+    assert!(b.engine.trusted().is_empty());
+}
+
+#[test]
+fn an_older_receiver_gets_files_but_no_code_is_shown() {
+    let a = node("old-receiver-a");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let old = raw::Server::start(zipp_core::ALPN_OLD);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{}", old.port)), vec![src]);
+    let got = std::thread::spawn(move || old.take_one_file());
+    let i = a.wait("waiting", |e| match e {
+        Event::Transfer(t) if t.id == id && t.state == TransferState::Waiting => Some(t.clone()),
+        _ => None,
+    });
+    assert!(i.no_code, "so the window can say to update the other one");
+    let end = a.wait_final(id);
+    assert_eq!((end.state, end.code), (TransferState::Done, None));
+    assert_eq!(got.join().unwrap(), b"hello");
+}
+
+/// Both engines talk to someone in the middle, who does everything they can with each: whatever
+/// they tell either side is fixed before they know what the other's code will be.
+#[test]
+fn somebody_in_the_middle_gets_two_different_codes() {
+    let a = node("middle-a");
+    let b = node("middle-b");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"x").unwrap();
+    let middle = raw::Server::start(zipp_core::ALPN);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{}", middle.port)), vec![src]);
+    let to = b.engine.port();
+    let sit = std::thread::spawn(move || middle.pass_on(to));
+    let there = b.wait_incoming();
+    b.engine.asking(there.id);
+    let here = a.wait("the code while waiting", |e| match e {
+        Event::Transfer(t) if t.id == id && t.state == TransferState::Waiting => t.code.clone(),
+        _ => None,
+    });
+    assert_ne!(there.code, Some(here));
+    // Nor can they write the other side's code where it would be read.
+    assert_eq!(there.peer.name, "Bob's PC #### #307");
+    b.engine.respond(there.id, false);
+    sit.join().unwrap();
+    let end = a.wait_final(id);
+    assert!(matches!(end.state, TransferState::Declined(_)));
+    assert_eq!(end.peer.unwrap().name, "Bob's PC #### #307");
+}
+
+#[test]
+fn a_number_other_than_the_sealed_one_is_refused() {
+    let a = node("seal-a");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"x").unwrap();
+    let liar = raw::Server::start(zipp_core::ALPN);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{}", liar.port)), vec![src]);
+    let lie = std::thread::spawn(move || liar.reveal_another());
+    let end = a.wait("the end, with no code shown", |e| match e {
+        Event::Transfer(t) if t.id == id => {
+            assert_eq!(t.code, None);
+            t.state.is_final().then(|| t.clone())
+        }
+        _ => None,
+    });
+    assert!(matches!(&end.state, TransferState::Failed(why) if why.contains("didn't add up")), "{end:?}");
+    assert_eq!(lie.join().unwrap(), Some(Msg::Cancel), "and nothing was sent");
+}
+
+/// A sender learns what makes the code only when the person is being asked about it, not while it
+/// waits behind another; one that goes once it has the code keeps its place for a little while.
+/// So nobody gets to try thousands unseen.
+#[test]
+fn each_try_for_a_code_is_seen_and_there_are_few() {
+    let b = node("tries-b");
+    let port = b.engine.port();
+    for _ in 0..4 {
+        let mut mallory = raw::Trying::start(port);
+        let r = b.wait_incoming();
+        assert_eq!(mallory.hears(300), None, "not asked about yet, so nothing is told");
+        b.engine.asking(r.id);
+        assert!(matches!(mallory.hears(10_000), Some(Msg::Reveal(_))));
+        drop(mallory);
+        b.wait("withdrawn", |e| matches!(e, Event::IncomingWithdrawn(id) if *id == r.id).then_some(()));
+    }
+    assert_eq!(raw::Trying::start(port).hears(3_000), Some(Msg::Decline(DeclineReason::Busy)));
+    // And without telling its own number first, it's told nothing at all.
+    assert_eq!(raw::skip_the_nonce(port), None);
+    assert!(!b.events.try_iter().any(|e| matches!(e, Event::Incoming(_))), "nor is anyone asked");
+    // The places come back.
+    std::thread::sleep(Duration::from_secs(6));
+    let mut again = raw::Trying::start(port);
+    let r = b.wait_incoming();
+    b.engine.asking(r.id);
+    assert!(matches!(again.hears(10_000), Some(Msg::Reveal(_))));
+}
+
+/// Nobody can have compared a code the sender was never given.
+#[test]
+fn mine_without_having_been_asked_is_only_accepted() {
+    let b = node("unasked-b");
+    let mut sender = raw::Trying::start(b.engine.port());
+    let r = b.wait_incoming();
+    b.engine.accept_as_mine(r.id);
+    assert!(matches!(sender.hears(10_000), Some(Msg::Accept { .. })));
+    assert!(b.engine.trusted().is_empty());
+}
+
+#[test]
+fn a_strangers_own_words_arent_shown_when_it_fails() {
+    let a = node("words-a");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"x").unwrap();
+    let server = raw::Server::start(zipp_core::ALPN);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{}", server.port)), vec![src]);
+    let liar = std::thread::spawn(move || server.accept_then_stop("x.txt: waiting for Bob. Code 4829 1307"));
+    assert_eq!(a.wait_final(id).state, TransferState::Failed("The other device couldn't save a file".into()));
+    liar.join().unwrap();
+}
+
+/// What keeps somebody in the middle from picking a number that fits: the sender tells nothing
+/// until the other side's is sealed.
+#[test]
+fn a_sender_says_nothing_before_the_seal() {
+    let a = node("early-a");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"x").unwrap();
+    let server = raw::Server::start(zipp_core::ALPN);
+    a.engine.send(Target::Address(format!("127.0.0.1:{}", server.port)), vec![src]);
+    assert!(server.hears_nothing_before_sealing());
 }
 
 #[test]
@@ -803,6 +1130,7 @@ fn my_devices_only_refuses_everyone_else() {
     b.engine.update_settings(s.clone()).unwrap();
     let id = a.engine.send(b.addr(), vec![src.clone()]);
     let r = b.wait_incoming();
+    b.engine.asking(r.id);
     b.engine.accept_as_mine(r.id);
     assert_eq!(a.wait_final(id).state, TransferState::Done);
     b.wait_any_final();
@@ -863,15 +1191,23 @@ fn an_impostor_fails_the_pin() {
 /// A hand-built client that skips the engine, to send what a real one never would.
 mod raw {
     use super::*;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use zipp_core::proto::{Entry, EntryKind, Hello, Msg, Offer, ROOT};
     use zipp_core::wire;
+
+    /// What a client speaking only `alpn` offers. The plain tests here are all an older Zipp
+    /// ([`zipp_core::ALPN_OLD`]), so they go straight from the Hellos to what they want.
+    fn config(id: &Identity, alpn: &[u8]) -> std::sync::Arc<rustls::ClientConfig> {
+        let mut cfg = (*zipp_core::tls::client_config(id, None).unwrap()).clone();
+        cfg.alpn_protocols = vec![alpn.to_vec()];
+        std::sync::Arc::new(cfg)
+    }
 
     pub fn offer(port: u16, entries: Vec<Entry>) -> Option<Msg> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
             let id = Identity::generate().unwrap();
-            let cfg = zipp_core::tls::client_config(&id, None).unwrap();
+            let cfg = config(&id, zipp_core::ALPN_OLD);
             let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
             let mut buf = Vec::new();
@@ -898,14 +1234,14 @@ mod raw {
 
     type Tls = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 
-    async fn send(tls: &mut Tls, m: &Msg) {
+    async fn send(tls: &mut (impl tokio::io::AsyncWrite + Unpin), m: &Msg) {
         let mut buf = Vec::new();
         m.encode(&mut buf);
         wire::write_frame(tls, m.kind(), &buf).await.unwrap();
         tls.flush().await.unwrap();
     }
 
-    async fn recv(tls: &mut Tls) -> Option<Msg> {
+    async fn recv(tls: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<Msg> {
         let (kind, len) = tokio::time::timeout(Duration::from_secs(20), wire::read_header(tls)).await.ok()?.ok()?;
         let mut p = Vec::new();
         wire::read_payload(tls, len, &mut p).await.ok()?;
@@ -914,7 +1250,7 @@ mod raw {
 
     /// Connects as `id`, says hello and offers one file; returns the answer.
     async fn offered(port: u16, id: &Identity, name: &str, size: u64, modified: Option<i64>) -> (Tls, Option<Msg>) {
-        let cfg = zipp_core::tls::client_config(id, None).unwrap();
+        let cfg = config(id, zipp_core::ALPN_OLD);
         let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
         send(&mut tls, &Msg::Hello(Hello { version: zipp_core::PROTOCOL_VERSION, name: "Raw".into(), kind: DeviceKind::Laptop, port: 1 })).await;
@@ -946,7 +1282,7 @@ mod raw {
     /// The same, about one sent `age` seconds ago.
     pub fn check_aged(port: u16, id: &Identity, name: &str, size: u64, modified: Option<i64>, rest: bool, age: u64) -> Option<Msg> {
         run(async {
-            let cfg = zipp_core::tls::client_config(id, None).unwrap();
+            let cfg = config(id, zipp_core::ALPN_OLD);
             let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
             send(&mut tls, &Msg::Hello(Hello { version: zipp_core::PROTOCOL_VERSION, name: "Raw".into(), kind: DeviceKind::Laptop, port: 1 })).await;
@@ -973,6 +1309,177 @@ mod raw {
             drop(tcp);
         })
     }
+
+    /// Connects as a new device speaking the newest protocol, says hello and hears the seal.
+    async fn dial(port: u16) -> Tls {
+        let cfg = config(&Identity::generate().unwrap(), zipp_core::ALPN);
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
+        send(&mut tls, &hello()).await;
+        assert!(matches!(recv(&mut tls).await, Some(Msg::Hello(_))));
+        assert!(matches!(recv(&mut tls).await, Some(Msg::Seal(_))));
+        tls
+    }
+
+    fn hello() -> Msg {
+        Msg::Hello(Hello { version: zipp_core::PROTOCOL_VERSION, name: "Bob's PC 4829 1307".into(), kind: DeviceKind::Laptop, port: 1 })
+    }
+
+    fn one_file() -> Msg {
+        Msg::Offer(Offer { transfer: [2; 16], entries: vec![Entry { parent: ROOT, name: "x.txt".into(), kind: EntryKind::File, size: 1, modified: None }] })
+    }
+
+    /// A new device that has told its number and offered one file, and is still there.
+    pub struct Trying(tokio::runtime::Runtime, Tls);
+
+    impl Trying {
+        pub fn start(port: u16) -> Trying {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let tls = rt.block_on(async {
+                let mut tls = dial(port).await;
+                send(&mut tls, &Msg::Nonce([9; 32])).await;
+                send(&mut tls, &one_file()).await;
+                tls
+            });
+            Trying(rt, tls)
+        }
+
+        /// What it's told within that many milliseconds, if anything.
+        pub fn hears(&mut self, ms: u64) -> Option<Msg> {
+            let Trying(rt, tls) = self;
+            rt.block_on(async { tokio::time::timeout(Duration::from_millis(ms), recv(tls)).await.ok().flatten() })
+        }
+    }
+
+    /// Offers without telling its number: what it's told within a moment.
+    pub fn skip_the_nonce(port: u16) -> Option<Msg> {
+        run(async {
+            let mut tls = dial(port).await;
+            send(&mut tls, &one_file()).await;
+            tokio::time::timeout(Duration::from_secs(2), recv(&mut tls)).await.ok().flatten()
+        })
+    }
+
+    /// A device that isn't the engine, for one connection.
+    pub struct Server {
+        pub port: u16,
+        id: DeviceId,
+        rt: tokio::runtime::Runtime,
+        listener: tokio::net::TcpListener,
+        cfg: std::sync::Arc<rustls::ServerConfig>,
+    }
+
+    impl Server {
+        pub fn start(alpn: &[u8]) -> Server {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0))).unwrap();
+            let identity = Identity::generate().unwrap();
+            let mut cfg = (*zipp_core::tls::server_config(&identity).unwrap()).clone();
+            cfg.alpn_protocols = vec![alpn.to_vec()];
+            Server { port: listener.local_addr().unwrap().port(), id: identity.id, rt, listener, cfg: std::sync::Arc::new(cfg) }
+        }
+
+        /// Up to the other side's hello, and this one's.
+        async fn greet(&self) -> ServerTls {
+            let (tcp, _) = self.listener.accept().await.unwrap();
+            let mut tls = tokio_rustls::TlsAcceptor::from(self.cfg.clone()).accept(tcp).await.unwrap();
+            assert!(matches!(recv(&mut tls).await, Some(Msg::Hello(_))));
+            send(&mut tls, &hello()).await;
+            tls
+        }
+
+        /// Accepts one file as version 1.1 does, and returns what was in it.
+        pub fn take_one_file(self) -> Vec<u8> {
+            self.rt.block_on(async {
+                let mut tls = self.greet().await;
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Offer(_))), "an older Zipp knows nothing that could come before it");
+                send(&mut tls, &Msg::Accept { resume: vec![] }).await;
+                let mut got = Vec::new();
+                loop {
+                    let (kind, len) = wire::read_header(&mut tls).await.unwrap();
+                    let mut p = Vec::new();
+                    wire::read_payload(&mut tls, len, &mut p).await.unwrap();
+                    match kind {
+                        zipp_core::proto::kind::DATA => got.extend(p),
+                        zipp_core::proto::kind::DONE => break,
+                        _ => {}
+                    }
+                }
+                send(&mut tls, &Msg::Complete).await;
+                let _ = tls.shutdown().await;
+                got
+            })
+        }
+
+        /// Stands between a sender and the receiver at `to`: as the receiver to one and the
+        /// sender to the other, with the same numbers on both sides where it has the choice.
+        pub fn pass_on(self, to: u16) {
+            self.rt.block_on(async {
+                let mut from = self.greet().await;
+                // Its seal is over its own session with the sender, and it can only repeat one
+                // number: the real receiver's isn't known yet.
+                let seal = self.session(&from).seal(&[7; 32]);
+                send(&mut from, &Msg::Seal(seal)).await;
+                let Some(Msg::Nonce(theirs)) = recv(&mut from).await else { panic!("no nonce") };
+                let Some(offer @ Msg::Offer(_)) = recv(&mut from).await else { panic!("no offer") };
+                let mut on = dial(to).await;
+                send(&mut on, &Msg::Nonce(theirs)).await;
+                send(&mut on, &offer).await;
+                assert!(matches!(recv(&mut on).await, Some(Msg::Reveal(_))));
+                send(&mut from, &Msg::Reveal([7; 32])).await;
+                let answer = recv(&mut on).await.unwrap();
+                send(&mut from, &answer).await;
+                let _ = from.shutdown().await;
+            })
+        }
+
+        /// Accepts a file, then says it stopped, in those words.
+        pub fn accept_then_stop(self, detail: &str) {
+            self.rt.block_on(async {
+                let mut tls = self.greet().await;
+                let seal = self.session(&tls).seal(&[7; 32]);
+                send(&mut tls, &Msg::Seal(seal)).await;
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Nonce(_))));
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Offer(_))));
+                send(&mut tls, &Msg::Accept { resume: vec![] }).await;
+                send(&mut tls, &Msg::Abort { reason: zipp_core::proto::AbortReason::WriteFailed, detail: detail.into() }).await;
+                // Until the sender has read that and closes.
+                let mut rest = Vec::new();
+                let _ = tokio::time::timeout(Duration::from_secs(3), tls.read_to_end(&mut rest)).await;
+            })
+        }
+
+        /// Says hello, holds its seal back for a moment, then gives it: whether the sender waited.
+        pub fn hears_nothing_before_sealing(self) -> bool {
+            self.rt.block_on(async {
+                let mut tls = self.greet().await;
+                let quiet = tokio::time::timeout(Duration::from_millis(700), recv(&mut tls)).await.is_err();
+                let seal = self.session(&tls).seal(&[7; 32]);
+                send(&mut tls, &Msg::Seal(seal)).await;
+                quiet && matches!(recv(&mut tls).await, Some(Msg::Nonce(_)))
+            })
+        }
+
+        /// Seals one number and reveals another; returns what the sender says to that.
+        pub fn reveal_another(self) -> Option<Msg> {
+            self.rt.block_on(async {
+                let mut tls = self.greet().await;
+                let seal = self.session(&tls).seal(&[7; 32]);
+                send(&mut tls, &Msg::Seal(seal)).await;
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Nonce(_))));
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Offer(_))));
+                send(&mut tls, &Msg::Reveal([8; 32])).await;
+                recv(&mut tls).await
+            })
+        }
+
+        fn session(&self, tls: &ServerTls) -> zipp_core::pairing::Session {
+            let conn = tls.get_ref().1;
+            zipp_core::pairing::Session { channel: zipp_core::tls::channel(&**conn).unwrap(), sender: zipp_core::tls::peer_id(conn).unwrap(), receiver: self.id }
+        }
+    }
+
+    type ServerTls = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
 
     fn run<T>(f: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
@@ -1252,6 +1759,10 @@ fn a_shared_link_serves_its_files_and_a_zip() {
     assert!(page.contains("Node share-a is sharing 2 files"), "{page}");
     assert!(page.contains("notes é.txt"));
 
+    // Its type comes from here as well, since the page works with no internet.
+    assert!(page.contains(&format!("/{token}/geist.ttf")));
+    let (head, font) = http_get(port, &format!("/{token}/geist.ttf"));
+    assert!(head.contains("Content-Type: font/ttf") && font.starts_with(&[0, 1, 0, 0]), "{head}");
     let (head, body) = http_get(port, &format!("/{token}/f/0"));
     assert!(head.contains("Content-Disposition: attachment"), "{head}");
     let files = [("Trip/Day 1/one.jpg", std::fs::read(dir.join("Day 1").join("one.jpg")).unwrap()), ("Trip/notes é.txt", b"hello".to_vec())];
@@ -1327,6 +1838,11 @@ fn a_shared_link_shows_previews_of_photos() {
     assert!(http_get(port, &format!("/{token}/v/{other}")).0.starts_with("HTTP/1.1 404"));
     assert!(http_get(port, &format!("/{token}/p/{other}")).0.starts_with("HTTP/1.1 404"));
     a.engine.stop_sharing();
+    // The last request may still be closing.
+    let until = Instant::now() + Duration::from_secs(5);
+    while info.previews.wanted() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(!info.previews.wanted(), "nothing to make previews for once sharing stops");
 }
 
@@ -1447,6 +1963,7 @@ fn a_link_opens_only_from_your_own_device() {
     std::fs::write(&src, b"x").unwrap();
     let fid = a.engine.send(b.addr(), vec![src]);
     let r = b.wait_incoming();
+    b.engine.asking(r.id);
     b.engine.accept_as_mine(r.id);
     assert_eq!(a.wait_final(fid).state, TransferState::Done);
     b.wait_any_final();

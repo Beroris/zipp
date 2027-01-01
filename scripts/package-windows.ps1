@@ -10,8 +10,14 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 try {
+    # The folder of whoever builds it stays out of the program. This takes the place of the flags in
+    # .cargo/config.toml, so the C runtime is built in here as well.
+    $flags = $env:CARGO_ENCODED_RUSTFLAGS
+    $env:CARGO_ENCODED_RUSTFLAGS = "-Ctarget-feature=+crt-static$([char]0x1f)--remap-path-prefix=$HOME=C:\build"
     cargo build --release -p zipp-windows
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
+    $program = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$root\target\release\zipp.exe"))
+    if ($program.Contains("$HOME\", [StringComparison]::OrdinalIgnoreCase)) { throw "the program still names $HOME" }
     $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
     $dist = Join-Path $root "dist"
     Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
@@ -29,4 +35,4 @@ try {
 
     Write-Host "wrote $(Join-Path $dist "Zipp-$version-Setup.exe")"
     Write-Host "wrote $portable"
-} finally { Pop-Location }
+} finally { $env:CARGO_ENCODED_RUSTFLAGS = $flags; Pop-Location }

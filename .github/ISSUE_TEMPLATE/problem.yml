@@ -37,7 +37,7 @@ body:
     attributes:
       label: Zipp's version
       description: Not sure? Just say so.
-      placeholder: 1.1.0
+      placeholder: 1.3.0
     validations:
       required: true
 

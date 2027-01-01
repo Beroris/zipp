@@ -243,18 +243,17 @@ impl Plan {
 /// Picks a top-level name that's free in `dest` and in this offer, together with its partial
 /// name: "Photos" + "Photos.zipp-part", or "Photos (2)" + "Photos (2).zipp-part".
 fn free_top_name(dest: &Path, clean: &str, is_dir: bool, set: &mut NameSet, taken: &dyn Fn(&Path) -> bool) -> (String, String) {
+    let mut candidate = clean.to_owned();
     let mut n = 1;
     loop {
-        let candidate = if n == 1 { clean.to_owned() } else { names::numbered(clean, n, is_dir) };
-        let partial = format!("{candidate}{}", names::PARTIAL_SUFFIX);
-        let in_use = taken(&dest.join(&partial)) || dest.join(&candidate).symlink_metadata().is_ok() || dest.join(&partial).symlink_metadata().is_ok();
-        if !in_use {
-            let claimed = set.claim(&candidate, is_dir);
-            if claimed == candidate {
-                return (candidate, partial);
-            }
+        let partial = names::partial_name(clean, n, is_dir);
+        // The partial name is spoken for as well: two of the longest names can share one. No
+        // cleaned name ends like a partial one, so the two kinds never meet.
+        if set.take(&candidate) && !taken(&dest.join(&partial)) && dest.join(&candidate).symlink_metadata().is_err() && dest.join(&partial).symlink_metadata().is_err() && set.take(&partial) {
+            return (candidate, partial);
         }
-        n += 1;
+        n = set.next_number(clean, is_dir);
+        candidate = names::numbered(clean, n, is_dir);
     }
 }
 
@@ -370,6 +369,30 @@ mod tests {
         }
         assert_eq!(plan.total_bytes, 11);
         assert_eq!(plan.file_count, 4);
+        std::fs::remove_dir_all(&dest).unwrap();
+    }
+
+    #[test]
+    fn same_and_longest_names_in_one_offer_each_get_a_place() {
+        let dest = tmp("long");
+        let long = "x".repeat(255);
+        // Alike up to where the partial suffix cuts them.
+        let twin = format!("{}y", "x".repeat(254));
+        let o = offer(vec![e(ROOT, "a.txt", false, 1), e(ROOT, "a.txt", false, 1), e(ROOT, "A.txt", false, 1), e(ROOT, &long, false, 1), e(ROOT, &long, false, 1), e(ROOT, &twin, false, 1)]);
+        let plan = Plan::new(&o, &dest).unwrap();
+        let names: Vec<_> = plan.tops.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names[..3], ["a.txt", "a (2).txt", "A (3).txt"]);
+        let mut partials: Vec<_> = plan.tops.iter().map(|t| &t.partial).collect();
+        partials.sort();
+        partials.dedup();
+        assert_eq!(partials.len(), 6);
+        // The file system takes every one, and they can all be put in place.
+        for t in &plan.tops {
+            std::fs::File::create_new(&t.partial).unwrap();
+        }
+        for t in &plan.tops {
+            assert_eq!(finish_top(t, &dest).unwrap(), dest.join(&t.name));
+        }
         std::fs::remove_dir_all(&dest).unwrap();
     }
 

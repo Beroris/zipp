@@ -25,7 +25,8 @@ impl std::fmt::Display for WireError {
         match self {
             WireError::Truncated => f.write_str("message ended early"),
             WireError::TrailingBytes => f.write_str("message has extra bytes"),
-            WireError::TooLong { kind, len, max } => write!(f, "message type {kind} is {len} bytes, over the {max} limit"),
+            // Not how long: the other side picks that, and could pick digits that pass for a code.
+            WireError::TooLong { kind, max, .. } => write!(f, "message type {kind} is over the {max} byte limit"),
             WireError::BadUtf8 => f.write_str("text is not UTF-8"),
             WireError::BadValue(what) => write!(f, "invalid {what}"),
             WireError::UnknownType(t) => write!(f, "unknown message type {t}"),
@@ -143,9 +144,8 @@ pub async fn read_header<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<(u8, u32
     Ok((h[0], u32::from_le_bytes(h[1..].try_into().unwrap())))
 }
 
-/// Reads a payload of `len` bytes into `buf` (cleared first, reusing its capacity).
+/// Reads a payload of `len` bytes into `buf`, over what was in it (reusing its capacity).
 pub async fn read_payload<R: AsyncRead + Unpin>(r: &mut R, len: u32, buf: &mut Vec<u8>) -> io::Result<()> {
-    buf.clear();
     buf.resize(len as usize, 0);
     r.read_exact(buf).await?;
     Ok(())

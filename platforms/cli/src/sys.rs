@@ -155,7 +155,9 @@ pub fn open_url(url: &str) {
     }
     use std::process::{Command, Stdio};
     let mut c = if cfg!(windows) {
-        let mut c = Command::new("rundll32");
+        // By its full path: by name alone, one beside this program would be run first.
+        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let mut c = Command::new(std::path::Path::new(&windows).join(r"System32\rundll32.exe"));
         c.arg("url.dll,FileProtocolHandler");
         c
     } else if cfg!(target_os = "macos") {

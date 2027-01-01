@@ -425,9 +425,9 @@ fn main() {
             detail: s("wants to send you a file · 2.0 GB"),
             items: model(vec![RequestLine { name: s("Holiday.mov"), folder: false, detail: s("2.0 GB") }]),
             more: 0,
-            code: s("482 913"),
-            code_a: s("482"),
-            code_b: s("913"),
+            code: s("4829 1307"),
+            code_a: s("4829"),
+            code_b: s("1307"),
         }]));
         render(&window, size, &dir.join(format!("request-over-menu-{tag}@{scale}x.png")));
         app.set_requests(model(vec![]));
@@ -485,9 +485,9 @@ fn main() {
             RequestLine { name: s("Budget.xlsx"), folder: false, detail: s("48 KB") },
         ]),
         more: 0,
-        code: s("482 913"),
-        code_a: s("482"),
-        code_b: s("913"),
+        code: s("4829 1307"),
+        code_a: s("4829"),
+        code_b: s("1307"),
     }]));
     render(&window, size, &dir.join(format!("request-{tag}@{scale}x.png")));
     // Tab round the sheet: four presses go switch, Decline, Accept, then back to the switch;
@@ -511,6 +511,14 @@ fn main() {
     key(slint::platform::Key::Tab, true);
     render(&window, size, &dir.join(format!("request-backtab-{tag}@{scale}x.png")));
     render(&window, PhysicalSize::new((640.0 * scale) as u32, (460.0 * scale) as u32), &dir.join(format!("request-narrow-{tag}@{scale}x.png")));
+    // From a Zipp too old to make a code: no code and no "Add to my devices", at both sizes.
+    let coded = app.get_requests();
+    let mut old = coded.row_data(0).expect("a request");
+    (old.code, old.code_a, old.code_b) = (s(""), s(""), s(""));
+    app.set_requests(model(vec![old]));
+    render(&window, size, &dir.join(format!("request-old-{tag}@{scale}x.png")));
+    render(&window, PhysicalSize::new((640.0 * scale) as u32, (460.0 * scale) as u32), &dir.join(format!("request-old-narrow-{tag}@{scale}x.png")));
+    app.set_requests(coded);
     // The arrow keys scroll the list from wherever the focus is: with more than fit, two rows
     // down moves it on two names.
     let three = app.get_requests();
@@ -731,6 +739,16 @@ fn main() {
     app.set_sharing(true);
     app.set_share_networks(model(vec![s("Wi-Fi · 192.168.1.20"), s("Tailscale · 100.101.2.3")]));
     render(&window, least, &dir.join(format!("smallest-code-share-{tag}@{scale}x.png")));
+    // Taller still: with what happened to it said over two lines.
+    app.set_share_problem(s("Couldn't share that: Budget.xlsx can't be read. The link shared before still works."));
+    app.set_share_retry(true);
+    render(&window, least, &dir.join(format!("smallest-code-share-failed-{tag}@{scale}x.png")));
+    app.set_share_problem(s(""));
+    app.set_share_retry(false);
+    // And nothing shared yet.
+    app.set_sharing(false);
+    render(&window, least, &dir.join(format!("smallest-code-share-none-{tag}@{scale}x.png")));
+    app.set_sharing(true);
     // Closing the window (not kept in the notification area) would quit and stop the link:
     // asked first.
     app.set_code_open(false);
@@ -809,6 +827,26 @@ fn main() {
     card.set_a(ArrivalRow { state: 3, from: s("Sean's MacBook Pro"), title: s("Project files"), detail: s("24 files · 318 MB"), heroes: model(vec![]), ..arrived.clone() });
     let h = (card.get_want_height() * scale).round() as u32;
     render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-asking-{tag}@{scale}x.png")));
+    // It stopped part-way: what it was, and why.
+    card.set_a(ArrivalRow { state: 2, title: s("Holiday photos"), status: s("Not enough space on this device"), heroes: model(vec![]), ..arrived.clone() });
+    let h = (card.get_want_height() * scale).round() as u32;
+    render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-failed-{tag}@{scale}x.png")));
+    // Several photos on their way, some here already.
+    let tile = |ready, now| Preview { image: if ready { photo(400, 300) } else { Default::default() }, ready, now, media: 1 };
+    card.set_a(ArrivalRow {
+        state: 0,
+        title: s("24 photos"),
+        progress: 0.4,
+        percent: 40,
+        moved: s("38 MB of 95 MB"),
+        left: s("about 5 seconds left"),
+        tiles: model(vec![tile(true, false), tile(true, false), tile(false, true), tile(false, false)]),
+        more: 20,
+        heroes: model(vec![]),
+        ..arrived.clone()
+    });
+    let h = (card.get_want_height() * scale).round() as u32;
+    render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-tiles-{tag}@{scale}x.png")));
     card.set_a(arrived.clone());
     let h = (card.get_want_height() * scale).round() as u32;
     render(&cw, PhysicalSize::new((360.0 * scale) as u32, h), &dir.join(format!("card-{tag}@{scale}x.png")));

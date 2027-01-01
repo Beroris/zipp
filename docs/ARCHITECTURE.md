@@ -71,7 +71,8 @@ the Live Activity says it's paused, and resuming picks it up when Zipp is opened
 
 `platforms/cli` is Zipp without a window, for a server, a Raspberry Pi or anything reached over
 SSH. It links only the core, so it builds as one static program (musl) that runs on any Linux;
-`scripts/install.sh` downloads it from the latest release, and `zipp service install` keeps
+`scripts/package-linux.sh` builds it for x86_64 and arm64 under the names
+`scripts/install.sh` downloads from the latest release, so a release needs both files. `zipp service install` keeps
 `zipp receive` running under systemd (a user service with lingering on, or a system one as root).
 
 It is the same device as the desktop app on that computer: on Linux and macOS both use the same
@@ -138,13 +139,33 @@ hole punching is easier over UDP.
 - Both sides present certificates (mutual TLS). rustls makes each prove it holds its key.
 - A sender that knows which device it wants (discovered, or one of your own) pins that ID in
   the handshake. An impostor at the right address fails before anything is sent.
-- Your own devices: both ends of every connection derive a 6-digit code from the TLS session
-  with the RFC 8446 exporter. A machine in the middle would end up with two sessions and two
-  different codes. A sender shows the code while it waits for an answer, and the receiver's
+- Your own devices: the two ends of a connection make an 8-digit code (`pairing.rs`) from the TLS
+  session (the RFC 8446 exporter), both device IDs and a random number from each. A machine in the
+  middle ends up with two sessions and two different codes. The receiver sends a hash of its number
+  first (`Seal`), then the sender tells its own (`Nonce`), and the receiver tells the hashed one
+  (`Reveal`) only once the request is the one being asked about (the app says so, with
+  `Engine::asking`), so neither number can be chosen to make the codes match, and each
+  try takes another request in front of the person, another send, or one of the five times a send
+  reconnects by itself. A place among the waiting requests stays
+  taken for a few seconds after such a sender goes. A sender shows the code while it waits for an answer, and the receiver's
   request asks whose device this is. Picking "Mine" after checking the codes match stores the
   sender as trusted: its transfers are accepted without asking from then on. Trust goes one
   way, from the receiver to the sender. (Older versions paired as a separate step; a
   `PairRequest` from one is now declined.)
+- Versions up to 1.1 made the code from the session alone, which a machine in the middle could
+  retry until both matched. They speak `zipp/1` (the TLS ALPN name; the code above needs
+  `zipp/2`, and a device offers both). With one of those, sending and receiving work as before, but
+  this version shows no code for it, won't mark it as yours from a request, and says to update it.
+  An old receiver still shows its own code and offers to mark the sender, which can't be stopped
+  from here: the sender says to ignore it. Each device only sees the version of what it's connected
+  to, which may be the machine in the middle, so the new code has eight digits and the old one six,
+  and the request says to check all eight. A Zipp code adds an old device safely. Devices already
+  marked stay marked.
+- In a stranger's name with more than five digits, all but the last three are shown as "#": otherwise the machine in
+  the middle could call itself "Bob's PC · Code 4829 1307" and be believed. For the same reason the
+  sender says "No code yet" until there is one, and a stranger's own words aren't shown when a
+  transfer fails, only what kind of failure it was. Versions up to 1.1
+  still show such a name.
 - Receive modes: *everyone* (each transfer asks, except from your own devices), *your own
   devices only*, or *off*.
 - Session resumption is disabled so every connection proves both keys again.
@@ -162,7 +183,7 @@ zipp://once?…
 The device ID is the full SHA-256 one, so the scanner pins it in the TLS handshake and reaches
 exactly the device whose screen it read. The secret is 80 random bits that live for five minutes
 (ten for "once") and only on that screen, so the device showing it knows that whoever presents it
-saw it. That checks both ways with nothing to compare, unlike the 6-digit code. After the Hellos
+saw it. That checks both ways with nothing to compare, unlike the 8-digit code. After the Hellos
 the scanner sends `Claim { purpose, secret }`:
 
 - *add*: the shower checks the secret (in constant time; it's spent at once), takes the scanner
@@ -182,8 +203,10 @@ reads codes with AVFoundation (`platforms/ios/swift/Pair.swift`), and the system
 `share.rs` serves picked files to any browser on the network, for people without Zipp. It's
 plain HTTP/1.1 on Zipp's own port: a connection whose first byte isn't a TLS handshake's (0x16)
 is handed to it, so nothing new needs to get through a firewall. The path is a random 96-bit
-token; anything else gets "not found", and so does everything once sharing stops (when the dialog
-or the window closes). The page lists each file to download and offers all of them as a zip.
+token; anything else gets "not found", and so does everything once sharing stops (with Stop
+sharing, when something else is shared, or when Zipp quits). The app says beside the link that it
+isn't encrypted. The page lists each file to download and offers all of them as a zip.
+It loads nothing from elsewhere: its font, Geist, comes from `/<token>/geist.ttf`.
 
 The zip is stored, not compressed, with Zip64 only where sizes need it. Every CRC is worked out in
 the background as soon as sharing starts, so the zip's length is known before its first byte and
@@ -207,8 +230,10 @@ arrives before anyone has approved anything).
 ```
 sender (client)                         receiver (server)
   Hello                  ───────────▶
-                         ◀───────────   Hello
+                         ◀───────────   Hello, Seal
+  Nonce                  ───────────▶
   Offer                  ───────────▶   (person approves, or one of their own devices)
+                         ◀───────────   Reveal (only when the person is being asked)
                          ◀───────────   Accept | Decline
   FileStart, Data…, FileEnd(sha256)   per file, in entry order
                          ◀───────────   Progress (bytes safely written)
@@ -228,7 +253,8 @@ root). There are no paths on the wire, so there's nothing to traverse.
 `names.rs` cleans every name: `.`/`..`/empty are refused (only an attacker sends them);
 characters Windows can't store become `_`; bidi overrides and zero-width characters are
 removed; trailing dots and spaces go; `CON`, `NUL`, `COM1`… get a `_` prefix; long names are
-cut to 255 UTF-16 units keeping the extension. Names that collide (case-insensitively) inside
+cut, keeping the extension, to 255 UTF-16 units, or 255 bytes on Linux, which counts bytes.
+A partial name is cut further so that its `.zipp-part` fits too. Names that collide (case-insensitively) inside
 one folder are numbered.
 
 `manifest.rs` places the offer: each top-level item gets a name free in the download folder
@@ -254,7 +280,8 @@ bytes)] }`. The sender checks each point and starts those files from there.
 Both sides hash the part already transferred from their own copy, so the final SHA-256 still
 covers the whole file; a damaged partial fails the check rather than producing a damaged file.
 The record is used only if everything is still where it was left and at least that long (files
-that hadn't started yet were never created, and start from nothing).
+that hadn't started yet were never created, and start from nothing). The check for free space
+counts the room those files already take, which can be their whole size.
 A send whose connection drops after the receiver accepted doesn't give up at once: it shows
 "reconnecting" and tries again after 2, 5, 10, 20 and 30 s. The receiver accepts an attempt
 that carries on from a record written to in the last 10 minutes without asking again: the
@@ -262,7 +289,13 @@ person already said yes to exactly these files from exactly this device, whose i
 TLS handshake has just proved. So a Wi-Fi drop or a router restart heals by itself. Offering
 the files and withdrawing them doesn't make a record any newer. A connection that dies without
 a word is found by TCP keepalive (15 s idle, then probes 5 s apart), so a receiver waiting for
-data that will never come lets go of the record in about a minute, in time for the reconnect.
+data that will never come lets go of the record in about a minute.
+
+Usually it lets go sooner. When the same device, proved by the TLS handshake, comes back with the
+same transfer while the old connection has been quiet for a second, the new one takes over and
+the old one ends as a dropped connection, keeping its partial data. Keepalive doesn't run while
+data is waiting to be sent, so on Linux a sender also watches `TCP_INFO` and gives up after about
+30 s of resending with no answer, rather than the 15 minutes or so the kernel would wait.
 
 While a request waits for an answer, its record is marked in use rather than taken out, so a
 crash meanwhile doesn't lose it. Files are only created when their data starts, so the partial
@@ -273,11 +306,21 @@ Records are dropped (and their data deleted) after 7 days, beyond the 16 most re
 the same names arrive with different contents. At start, partial items in the download folder
 that no record mentions and that haven't changed for a day are deleted.
 
+A device often has several addresses, and some may lead nowhere (a VPN, a cable since unplugged).
+The sender starts on the next address if one hasn't answered in 250 ms and keeps the first that
+completes the handshake. Every attempt pins the same device ID, when it's known: a typed
+address takes whoever answers there first, and keeps to that device once it has accepted.
+
 ## Bounded memory
 
 Each transfer has one disk thread (reading or writing) joined to the network task by a channel
 of at most 4 chunks of 256 KB, and buffers are recycled through a small pool. A 10 GB file goes
 through the same couple of MB as a 10 KB one. Hashing happens on the disk thread.
+
+Small files don't cross the channel one at a time. The sender's disk thread frames whole files of
+up to 32 KB together into buffers of about 128 KB, and the receiver gathers its writes the same
+way, waiting at most 20 ms. What's on the wire is unchanged. On Linux a file's room is reserved
+with `fallocate`, so a full disk is found when a file starts and not part-way through it.
 
 Big files are limited by the network and by SHA-256: over loopback the receiver spends about
 1.4 s of CPU per GB, nearly all of it decrypting and hashing. Folders of many small files are

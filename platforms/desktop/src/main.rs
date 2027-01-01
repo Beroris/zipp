@@ -31,7 +31,7 @@ mod app {
     use std::rc::Rc;
 
     use zipp_core::engine::{Config, Engine, Event};
-    use zipp_core::store::{self, Settings};
+    use zipp_core::store;
     use zipp_ui::{Controller, NoticeKind};
 
     use crate::os;

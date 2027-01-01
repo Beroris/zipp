@@ -188,11 +188,20 @@ struct RequestSheet: View {
             .padding(.top, 18)
 
             VStack(spacing: 6) {
-                Text(spaced(request.code))
-                    .font(.code(30))
-                    .foregroundStyle(Color.zText)
-                    .accessibilityLabel("Code " + request.code.map(String.init).joined(separator: " "))
-                Text("If it's yours and shows this code, choose \"It's mine\" and it won't ask again.")
+                if let code = request.code {
+                    Text(code)
+                        .font(.code(30))
+                        .foregroundStyle(Color.zText)
+                        .accessibilityLabel("Code " + code.filter(\.isNumber).map(String.init).joined(separator: " "))
+                } else {
+                    Text("Update Zipp on \(request.peer)")
+                        .font(.geist(15, 600, relativeTo: .body))
+                        .foregroundStyle(Color.zText)
+                        .multilineTextAlignment(.center)
+                }
+                Text(request.code == nil
+                    ? "Its version has no code to compare, so it can't be added to your devices here. You can still accept this."
+                    : "If it's yours and shows all 8 digits, choose \"It's mine\" and it won't ask again.")
                     .font(.geist(13, relativeTo: .footnote))
                     .foregroundStyle(Color.zSecondary)
                     .multilineTextAlignment(.center)
@@ -205,12 +214,16 @@ struct RequestSheet: View {
             Spacer(minLength: 16)
             VStack(spacing: 10) {
                 Button("Accept") { store.answer(request, accept: true) }.buttonStyle(BigButton(kind: .main))
-                Button("It's mine, accept") { store.answer(request, accept: true, mine: true) }.buttonStyle(BigButton(kind: .second))
+                if request.code != nil {
+                    Button("It's mine, accept") { store.answer(request, accept: true, mine: true) }.buttonStyle(BigButton(kind: .second))
+                }
                 Button("Decline") { store.answer(request, accept: false) }.buttonStyle(BigButton(kind: .plain))
             }
             .padding(.bottom, 8)
         }
         .presentationDetents([.height(600), .large])
+        // Only once it's on screen does the sender show the code.
+        .task(id: request.id) { Core.call("asking", ["id": request.id]) }
         // It has to be answered: swiping it away would leave the sender waiting.
         .interactiveDismissDisabled()
     }
@@ -221,11 +234,6 @@ struct RequestSheet: View {
         return count + request.size + " in all"
     }
 
-    /// "482 913"
-    private func spaced(_ code: String) -> String {
-        guard code.count == 6 else { return code }
-        return code.prefix(3) + " " + code.suffix(3)
-    }
 }
 
 // MARK: - Something arrived

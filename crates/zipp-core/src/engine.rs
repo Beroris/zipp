@@ -12,6 +12,7 @@ use crate::code::{Claimed, Link, Purpose, SECRET_LEN, Tickets};
 use crate::discovery::{Announce, DiscoEvent, Discovery, Seen};
 use crate::identity::{DeviceId, Identity};
 use crate::manifest::{self, Outgoing, Plan, PlanError};
+use crate::pairing;
 use crate::proto::{self, DeclineReason, DeviceKind, Entry, Hello, Msg, Offer};
 use crate::resume;
 use crate::share::Share;
@@ -31,10 +32,18 @@ use tokio::time::timeout;
 
 pub type TransferId = u64;
 
+/// By sender, and the number it gave the transfer.
+type Nudges = HashMap<(DeviceId, [u8; 16]), Arc<tokio::sync::Notify>>;
+
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a check asked by hand waits for its answer.
 const ASK_GIVE_UP: Duration = Duration::from_secs(60);
+/// The number the receiver revealed for the code isn't the one it sealed.
+const WRONG_SEAL: &str = "The other device's code didn't add up, so this was stopped. Something on this network may be in between";
 const CONNECT: Duration = Duration::from_secs(4);
+const NO_CHANNEL: &str = "Couldn't make a secure connection";
+/// How long one of a device's addresses has to answer before the next is tried as well.
+const CONNECT_NEXT: Duration = Duration::from_millis(250);
 /// Trying again a send that may have got there: part of it had, and the files have changed (or
 /// gone) since, so the rest of that copy can't follow. Nothing more was sent.
 pub const CHANGED_SINCE: &str = "Only part of it got there, and the files have changed since. Send again sends them as they are now";
@@ -91,6 +100,11 @@ pub const CHECKABLE_FOR_SECS: i64 = 6 * 24 * 60 * 60;
 const RECONNECT_DELAYS: [Duration; 5] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10), Duration::from_secs(20), Duration::from_secs(30)];
 /// Requests that may wait for an answer at once; more are declined as busy.
 const MAX_PENDING: usize = 4;
+/// How long a request's place stays taken once its sender has gone without an answer, having been
+/// told its code: someone in the middle looking for one that matches gets under a try a second,
+/// each on screen, not hundreds. An honest sender stopping and starting again that often, four
+/// times over, hears that this device is busy for those few seconds.
+const PENDING_REST: Duration = Duration::from_secs(5);
 /// Connections that may be mid-handshake at once.
 const MAX_HANDSHAKES: usize = 16;
 /// Kept free on the receiving disk beyond the transfer itself.
@@ -114,6 +128,9 @@ pub struct Peer {
 pub struct Device {
     pub id: DeviceId,
     pub name: String,
+    /// The name just as it gave it, to find it by: never to show (see
+    /// [`proto::name_without_a_code`]).
+    pub given: String,
     pub kind: DeviceKind,
     pub addrs: Vec<SocketAddr>,
     /// Seen on the network now (or reached by address this session).
@@ -179,9 +196,13 @@ pub struct TransferInfo {
     /// Sent: it ended having all gone across, with no word that it got there. It may well have:
     /// said more softly than a failure, and trying again finds out.
     pub unconfirmed: bool,
-    /// The connection's 6-digit code, shown while waiting for an answer. The receiver checks it
-    /// matches before marking the sender as one of its own devices.
+    /// The connection's 8-digit code ([`crate::pairing`]), shown while waiting for an answer: here
+    /// once the other person is being asked. They check it matches before marking this device as
+    /// one of their own.
     pub code: Option<String>,
+    /// Sent: the other device's Zipp is too old to make that code, so none is coming. It may show
+    /// one of its own, which proves nothing.
+    pub no_code: bool,
     /// A web page sent to be opened, instead of files. Received and done: open it.
     pub link: Option<String>,
     /// Which files these are (sender, names, sizes and dates). Received, so a later transfer of
@@ -215,8 +236,10 @@ pub struct IncomingRequest {
     pub tops: usize,
     /// Bytes already here from an earlier, interrupted attempt; it carries on from there.
     pub resume_from: u64,
-    /// The connection's 6-digit code; the sender shows the same one.
-    pub code: String,
+    /// The connection's 8-digit code ([`crate::pairing`]); the sender shows the same one. None if
+    /// its Zipp is too old to make one: then it can't be marked as this person's own from here
+    /// ([`Engine::accept_as_mine`] only accepts), though a Zipp code still adds it.
+    pub code: Option<String>,
 }
 
 /// The most top-level items a request lists one by one; the title says how many there are in all.
@@ -408,6 +431,8 @@ enum Answer {
 struct Ctl {
     cancel: watch::Sender<bool>,
     decide: Option<oneshot::Sender<Answer>>,
+    /// Received: says the request is the one in front ([`Engine::asking`]).
+    shown: Option<oneshot::Sender<()>>,
     retry: Option<Retry>,
     /// Over: kept only so it can be sent again, until [`Engine::forget_transfer`].
     finished: bool,
@@ -625,6 +650,9 @@ struct Inner {
     forgot: std::sync::atomic::AtomicI64,
     /// Told whenever one of those is put in place, or wasn't after all.
     receipts: tokio::sync::Notify,
+    /// Receives with data on its way in, each with a nudge that its sender is back on another
+    /// connection (see [`transfer::receive_files`]).
+    replaced: Mutex<Nudges>,
     pending: AtomicUsize,
     next: AtomicU64,
     pool: Arc<Pool>,
@@ -820,6 +848,7 @@ impl Engine {
             received: Mutex::new(received),
             forgot: std::sync::atomic::AtomicI64::new(forgot),
             receipts: tokio::sync::Notify::new(),
+            replaced: Mutex::new(HashMap::new()),
             pending: AtomicUsize::new(0),
             next: AtomicU64::new(1),
             pool: Arc::new(Pool::default()),
@@ -1073,7 +1102,8 @@ impl Engine {
             let t = trust.get(&s.id);
             let d = map.entry(s.id).or_insert_with(|| Device {
                 id: s.id,
-                name: t.map(|t| t.name.clone()).unwrap_or_else(|| s.name.clone()),
+                name: t.map(|t| t.name.clone()).unwrap_or_else(|| proto::name_without_a_code(&s.name)),
+                given: t.map_or(&s.name, |t| &t.name).clone(),
                 kind: s.kind,
                 addrs: Vec::new(),
                 online,
@@ -1094,7 +1124,7 @@ impl Engine {
             add(s, !away.contains(&s.id));
         }
         for t in &trust.devices {
-            map.entry(t.id).or_insert_with(|| Device { id: t.id, name: t.name.clone(), kind: t.kind, addrs: t.last_addr.into_iter().collect(), online: false, trusted: true });
+            map.entry(t.id).or_insert_with(|| Device { id: t.id, name: t.name.clone(), given: t.name.clone(), kind: t.kind, addrs: t.last_addr.into_iter().collect(), online: false, trusted: true });
         }
         let mut v: Vec<Device> = map.into_values().collect();
         v.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then(a.id.cmp(&b.id)));
@@ -1214,7 +1244,7 @@ impl Engine {
             _ => None,
         };
         let from = Origin { since: Some(from.since.unwrap_or_else(store::now_secs)), asks: check.is_some(), ..from };
-        self.inner.transfers.lock().unwrap().insert(id, Ctl { cancel, decide: None, retry, finished: false, sent: None, recorded, unconfirmed: false, from: from.clone() });
+        self.inner.transfers.lock().unwrap().insert(id, Ctl { cancel, decide: None, shown: None, retry, finished: false, sent: None, recorded, unconfirmed: false, from: from.clone() });
         self.rt.spawn(send_task(self.inner.clone(), id, to, paths, claim, number, check, from, cancel_rx));
         id
     }
@@ -1225,7 +1255,7 @@ impl Engine {
     pub fn send_link(&self, to: Target, url: String) -> TransferId {
         let id = self.inner.next_id();
         let (cancel, cancel_rx) = watch::channel(false);
-        self.inner.transfers.lock().unwrap().insert(id, Ctl { cancel, decide: None, retry: Some(Retry::Link(to.clone(), url.clone())), finished: false, sent: None, recorded: None, unconfirmed: false, from: Origin::default() });
+        self.inner.transfers.lock().unwrap().insert(id, Ctl { cancel, decide: None, shown: None, retry: Some(Retry::Link(to.clone(), url.clone())), finished: false, sent: None, recorded: None, unconfirmed: false, from: Origin::default() });
         self.rt.spawn(link_task(self.inner.clone(), id, to, url, cancel_rx));
         id
     }
@@ -1375,9 +1405,19 @@ impl Engine {
         self.answer(id, if accept { Answer::Accept } else { Answer::Decline });
     }
 
+    /// The person is being asked about this request now: it's the one in front. Only then does the
+    /// sender get the code it's compared by, so trying for one that matches can't go on behind
+    /// another request, unseen. Once is enough; more does nothing.
+    pub fn asking(&self, id: TransferId) {
+        if let Some(tx) = self.inner.transfers.lock().unwrap().get_mut(&id).and_then(|c| c.shown.take()) {
+            let _ = tx.send(());
+        }
+    }
+
     /// Accepts an incoming request and marks the sender as one of this person's own devices, so
     /// from now on it sends without asking. The person should first check that the sender shows
-    /// the same [`IncomingRequest::code`]: that proves nothing sits in between.
+    /// the same [`IncomingRequest::code`]: that proves nothing sits in between. Without one, or
+    /// with [`Engine::asking`] never said, it's accepted this once and no more.
     pub fn accept_as_mine(&self, id: TransferId) {
         self.answer(id, Answer::AcceptMine);
     }
@@ -1424,7 +1464,7 @@ impl Engine {
             let found = async {
                 let mut c = connect_unlisted(&inner, &Target::Address(address.clone())).await?;
                 let _ = c.out.w.shutdown_ok().await;
-                Ok::<_, String>((c.peer, c.addr))
+                Ok::<_, String>((c.peer, c.name, c.addr))
             }
             .await;
             // Cancelled, or another started: a device found here isn't added after all. Only the
@@ -1433,9 +1473,9 @@ impl Engine {
             if *current != turn {
                 return;
             }
-            let result = found.map(|(peer, reach)| {
+            let result = found.map(|(peer, name, reach)| {
                 reached(&inner, &peer, reach);
-                list_manual(&inner, &peer, reach);
+                list_manual(&inner, &peer, name, reach);
                 peer.id
             });
             inner.sink.event(Event::Probed { address, result });
@@ -1962,16 +2002,40 @@ type Writer = tokio::io::WriteHalf<TlsStream<TcpStream>>;
 /// An authenticated connection after the Hello exchange.
 struct Conn {
     peer: Peer,
+    /// Its name just as it gave it: `peer` has it as shown before it's this person's own.
+    name: String,
     addr: SocketAddr,
-    code: Option<String>,
+    check: CheckCode,
+    /// Its socket, open for as long as `out` is.
+    line: Line,
     out: Out<Writer>,
     incoming: mpsc::Receiver<io::Result<Frame>>,
+}
+
+/// How far the code people compare has got on a connection ([`pairing`]).
+enum CheckCode {
+    /// The other device's Zipp is too old to make one.
+    None,
+    /// Sending: known once the receiver reveals the number it sealed.
+    Sealed { session: pairing::Session, nonce: pairing::Nonce, seal: [u8; 32] },
+    /// Receiving: known, but the sender isn't told `nonce` until the request is on screen.
+    Ready { code: String, nonce: pairing::Nonce },
 }
 
 async fn expect_hello(incoming: &mut mpsc::Receiver<io::Result<Frame>>) -> Result<Hello, String> {
     match timeout(HANDSHAKE, incoming.recv()).await {
         Ok(Some(Ok(Frame::Msg(Msg::Hello(h))))) if h.version == crate::PROTOCOL_VERSION => Ok(h),
         Ok(Some(Ok(Frame::Msg(Msg::Hello(h))))) => Err(format!("The other device uses a different version of Zipp (protocol {})", h.version)),
+        Ok(Some(Err(e))) => Err(format!("The connection was lost: {}", crate::plain_error(&e))),
+        Err(_) => Err("The other device didn't answer".into()),
+        _ => Err("The other device sent something unexpected".into()),
+    }
+}
+
+/// The next message, which must come soon and be the one `want` takes.
+async fn next_of<T>(incoming: &mut mpsc::Receiver<io::Result<Frame>>, want: impl FnOnce(Msg) -> Option<T>) -> Result<T, String> {
+    match timeout(HANDSHAKE, incoming.recv()).await {
+        Ok(Some(Ok(Frame::Msg(m)))) => want(m).ok_or_else(|| "The other device sent something unexpected".into()),
         Ok(Some(Err(e))) => Err(format!("The connection was lost: {}", crate::plain_error(&e))),
         Err(_) => Err("The other device didn't answer".into()),
         _ => Err("The other device sent something unexpected".into()),
@@ -2061,7 +2125,7 @@ async fn connect(inner: &Arc<Inner>, to: &Target) -> Result<Conn, String> {
     let c = connect_unlisted(inner, to).await?;
     reached(inner, &c.peer, c.addr);
     if matches!(to, Target::Address(_)) {
-        list_manual(inner, &c.peer, c.addr);
+        list_manual(inner, &c.peer, c.name.clone(), c.addr);
     }
     Ok(c)
 }
@@ -2075,11 +2139,128 @@ fn reached(inner: &Inner, peer: &Peer, addr: SocketAddr) {
     }
 }
 
-/// Lists a device reached by its address, and starts checking it's still there.
-fn list_manual(inner: &Inner, peer: &Peer, reach: SocketAddr) {
-    inner.manual.lock().unwrap().insert(peer.id, Seen { id: peer.id, name: peer.name.clone(), kind: peer.kind, addrs: vec![reach] });
+/// Lists a device reached by its address, and starts checking it's still there. `name` is the one
+/// it gave, as for a device that was discovered.
+fn list_manual(inner: &Inner, peer: &Peer, name: String, reach: SocketAddr) {
+    inner.manual.lock().unwrap().insert(peer.id, Seen { id: peer.id, name, kind: peer.kind, addrs: vec![reach] });
     inner.manual_check.notify_one();
     inner.sink.event(Event::DevicesChanged);
+}
+
+/// Tries a device's addresses in order, each getting a short head start on the next, so one that
+/// goes nowhere (a VPN's or a virtual network's) doesn't hold up one that works. Who answers is
+/// checked afterwards, the same way whichever address it was.
+struct Dial {
+    left: std::collections::VecDeque<SocketAddr>,
+    connector: tokio_rustls::TlsConnector,
+    tries: tokio::task::JoinSet<(SocketAddr, Result<tokio_rustls::client::TlsStream<TcpStream>, NoLine>)>,
+}
+
+/// Why an address gave no connection: it couldn't be reached, or the handshake failed. None is
+/// for silence.
+enum NoLine {
+    Tcp(Option<io::Error>),
+    Tls(Option<io::Error>),
+}
+
+impl Dial {
+    fn new(addrs: Vec<SocketAddr>, connector: tokio_rustls::TlsConnector) -> Dial {
+        let mut left = std::collections::VecDeque::with_capacity(addrs.len());
+        for a in addrs {
+            if !left.contains(&a) {
+                left.push_back(a);
+            }
+        }
+        Dial { left, connector, tries: tokio::task::JoinSet::new() }
+    }
+
+    /// The next address to be through its handshake, or to fail; None once all have.
+    async fn next(&mut self) -> Option<(SocketAddr, Result<tokio_rustls::client::TlsStream<TcpStream>, NoLine>)> {
+        loop {
+            if self.tries.is_empty() && !self.try_another() {
+                return None;
+            }
+            tokio::select! {
+                biased;
+                r = self.tries.join_next() => if let Some(Ok(r)) = r {
+                    return Some(r);
+                },
+                _ = tokio::time::sleep(CONNECT_NEXT), if !self.left.is_empty() => {
+                    self.try_another();
+                }
+            }
+        }
+    }
+
+    fn try_another(&mut self) -> bool {
+        let Some(addr) = self.left.pop_front() else { return false };
+        let connector = self.connector.clone();
+        self.tries.spawn(async move {
+            let tcp = match timeout(CONNECT, TcpStream::connect(addr)).await {
+                Ok(Ok(t)) => t,
+                r => return (addr, Err(NoLine::Tcp(r.ok().and_then(Result::err)))),
+            };
+            tune(&tcp);
+            // Here too, so something that takes the connection and then says nothing (a VPN, a
+            // proxy) doesn't hold up the others.
+            let r = timeout(HANDSHAKE, connector.connect(tls::server_name(), tcp)).await;
+            (addr, r.map_err(|_| NoLine::Tls(None)).and_then(|r| r.map_err(|e| NoLine::Tls(Some(e)))))
+        });
+        true
+    }
+}
+
+/// Resolves once a connection being sent on has died without a word: for half a minute the
+/// system has had to repeat itself and heard nothing at all back. Linux itself goes on for a
+/// quarter of an hour, and keepalive doesn't run while data waits to be confirmed. A receiver
+/// that's only slow still answers, so it's never taken for gone. Elsewhere the system gives up
+/// soon enough by itself.
+///
+/// The socket is shut by then: what's still queued on it can't be written, and closing it nicely
+/// would otherwise wait for that.
+async fn line_dead(tcp: Line) {
+    #[cfg(target_os = "linux")]
+    {
+        let every = Duration::from_secs(5);
+        let mut silent = 0;
+        while silent < 6 {
+            tokio::time::sleep(every).await;
+            let mut t: libc::tcp_info = unsafe { std::mem::zeroed() };
+            let mut len = size_of::<libc::tcp_info>() as libc::socklen_t;
+            let r = unsafe { libc::getsockopt(tcp, libc::IPPROTO_TCP, libc::TCP_INFO, (&raw mut t).cast(), &mut len) };
+            let repeating = t.tcpi_retransmits > 0 || t.tcpi_probes > 0;
+            silent = if r == 0 && repeating && u128::from(t.tcpi_last_ack_recv) >= every.as_millis() { silent + 1 } else { 0 };
+        }
+        hang_up(tcp);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = tcp;
+        std::future::pending::<()>().await;
+    }
+}
+
+/// A connection's socket, for [`line_dead`]: only good while the connection it came from is.
+#[cfg(target_os = "linux")]
+type Line = std::os::fd::RawFd;
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy)]
+struct Line;
+
+/// Shuts a connection both ways at once: whatever waits to read or write on it fails.
+#[cfg(target_os = "linux")]
+fn hang_up(tcp: Line) {
+    unsafe { libc::shutdown(tcp, libc::SHUT_RDWR) };
+}
+
+fn line(tcp: &TcpStream) -> Line {
+    #[cfg(target_os = "linux")]
+    return std::os::fd::AsRawFd::as_raw_fd(tcp);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = tcp;
+        Line
+    }
 }
 
 /// [`connect`], changing nothing about the device it reaches: adding one by address does that only
@@ -2089,28 +2270,37 @@ async fn connect_unlisted(inner: &Arc<Inner>, to: &Target) -> Result<Conn, Strin
     let cfg = tls::client_config(&inner.identity, expect).map_err(|e| e.to_string())?;
     let connector = tokio_rustls::TlsConnector::from(cfg);
     let mut last = String::from("Couldn't connect");
-    for addr in addrs {
-        let tcp = match timeout(CONNECT, TcpStream::connect(addr)).await {
-            Ok(Ok(t)) => t,
+    // Silence says the least, so it never takes the place of a real answer from another address.
+    let mut answered = false;
+    let mut unreachable = false;
+    let mut dial = Dial::new(addrs, connector);
+    while let Some((addr, tls)) = dial.next().await {
+        let tls = match tls {
+            Ok(t) => t,
             // The device is there but nothing listens: Zipp isn't running on it, or (on a phone)
             // isn't on screen.
-            Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
+            Err(NoLine::Tcp(Some(e))) if e.kind() == io::ErrorKind::ConnectionRefused => {
                 last = format!("Zipp isn't open on the other device ({addr}). A phone receives only while Zipp is on screen.");
+                answered = true;
                 continue;
             }
-            Ok(Err(e)) => {
-                last = format!("Couldn't reach {}: {}", addr.ip(), crate::plain_error(&e));
+            Err(NoLine::Tcp(_) | NoLine::Tls(None)) if answered => continue,
+            Err(NoLine::Tcp(Some(e))) => {
+                // Known at once, such as this device having no way there, it says more than silence.
+                let silent = e.kind() == io::ErrorKind::TimedOut;
+                if !(silent && unreachable) {
+                    last = format!("Couldn't reach {}: {}", addr.ip(), crate::plain_error(&e));
+                }
+                unreachable |= !silent;
                 continue;
             }
-            Err(_) => {
+            Err(NoLine::Tcp(None) | NoLine::Tls(None)) if unreachable => continue,
+            Err(NoLine::Tcp(None)) => {
                 last = format!("{addr} didn't answer");
                 continue;
             }
-        };
-        tune(&tcp);
-        let tls = match timeout(HANDSHAKE, connector.connect(tls::server_name(), tcp)).await {
-            Ok(Ok(t)) => t,
-            Ok(Err(e)) => {
+            Err(NoLine::Tls(Some(e))) => {
+                answered = true;
                 last = if e.to_string().contains("ApplicationVerificationFailure") {
                     format!("The device at {addr} isn't the one expected. It may be a different device using the same address.")
                 } else {
@@ -2118,24 +2308,39 @@ async fn connect_unlisted(inner: &Arc<Inner>, to: &Target) -> Result<Conn, Strin
                 };
                 continue;
             }
-            Err(_) => {
+            Err(NoLine::Tls(None)) => {
                 last = format!("{addr} didn't complete the secure handshake");
                 continue;
             }
         };
-        let (_, conn) = tls.get_ref();
+        answered = true;
+        let (tcp, conn) = tls.get_ref();
+        let line = line(tcp);
         let Some(peer_id) = tls::peer_id(conn) else { continue };
         if peer_id == inner.identity.id {
             last = "That address is this device".into();
             continue;
         }
-        let code = tls::pairing_code(&**conn);
+        let session = match tls::makes_codes(conn) {
+            true => Some(pairing::Session { channel: tls::channel(&**conn).ok_or(NO_CHANNEL)?, sender: inner.identity.id, receiver: peer_id }),
+            false => None,
+        };
         let (mut out, mut incoming) = split(inner, TlsStream::Client(tls));
         out.send(&Msg::Hello(inner.hello())).await.map_err(|e| e.to_string())?;
         let hello = expect_hello(&mut incoming).await?;
-        let peer = Peer { id: peer_id, name: hello.name.clone(), kind: hello.kind };
+        let check = match session {
+            None => CheckCode::None,
+            Some(session) => {
+                let nonce = pairing::nonce().ok_or(NO_CHANNEL)?;
+                // Its number is sealed before it's told this one: never the other way round.
+                let seal = next_of(&mut incoming, |m| if let Msg::Seal(s) = m { Some(s) } else { None }).await?;
+                out.send(&Msg::Nonce(nonce)).await.map_err(|e| e.to_string())?;
+                CheckCode::Sealed { session, nonce, seal }
+            }
+        };
+        let peer = inner.shown(peer_id, &hello);
         let reach = SocketAddr::new(addr.ip(), addr.port());
-        return Ok(Conn { peer, addr: reach, code, out, incoming });
+        return Ok(Conn { peer, name: hello.name, addr: reach, check, line, out, incoming });
     }
     // One added by address that can't be reached now: see whether it's still there at all.
     if let Some(id) = expect
@@ -2216,14 +2421,27 @@ async fn accept_loop(inner: Arc<Inner>, listener: TcpListener) {
             let conn = async {
                 let acceptor = tokio_rustls::TlsAcceptor::from(inner.server_cfg.clone());
                 let tls = timeout(HANDSHAKE, acceptor.accept(tcp)).await.ok()?.ok()?;
-                let (_, c) = tls.get_ref();
+                let (tcp, c) = tls.get_ref();
+                let line = line(tcp);
                 let peer_id = tls::peer_id(c)?;
-                let code = tls::pairing_code(&**c);
+                let session = match tls::makes_codes(c) {
+                    true => Some(pairing::Session { channel: tls::channel(&**c)?, sender: peer_id, receiver: inner.identity.id }),
+                    false => None,
+                };
                 let (mut out, mut incoming) = split(&inner, TlsStream::Server(tls));
                 let hello = expect_hello(&mut incoming).await.ok()?;
                 out.send(&Msg::Hello(inner.hello())).await.ok()?;
-                let peer = Peer { id: peer_id, name: hello.name.clone(), kind: hello.kind };
-                Some(Conn { peer, addr: SocketAddr::new(addr.ip(), hello.port), code, out, incoming })
+                let check = match session {
+                    None => CheckCode::None,
+                    Some(session) => {
+                        let nonce = pairing::nonce()?;
+                        out.send(&Msg::Seal(session.seal(&nonce))).await.ok()?;
+                        let theirs = next_of(&mut incoming, |m| if let Msg::Nonce(n) = m { Some(n) } else { None }).await.ok()?;
+                        CheckCode::Ready { code: session.code(&theirs, &nonce), nonce }
+                    }
+                };
+                let peer = inner.shown(peer_id, &hello);
+                Some(Conn { peer, name: hello.name, addr: SocketAddr::new(addr.ip(), hello.port), check, line, out, incoming })
             }
             .await;
             if let Some(c) = conn {
@@ -2265,6 +2483,7 @@ async fn serve(inner: Arc<Inner>, mut c: Conn, permit: tokio::sync::OwnedSemapho
             match purpose {
                 // Asked again by the same device (its yes was lost on the way): the same yes.
                 Some(Purpose::Pair) if claimed != Claimed::No => {
+                    c.peer.name = c.name.clone();
                     inner.make_mine(&c.peer, c.addr);
                     if claimed == Claimed::Fresh
                         && let Ok(code) = Secret::try_from(secret.as_slice())
@@ -2337,6 +2556,7 @@ async fn pair_with(inner: &Arc<Inner>, link: &Link, turn: u64) -> Result<Peer, S
         let _ = c.out.w.shutdown_ok().await;
         match answer {
             Ok(Some(Ok(Frame::Msg(Msg::PairAccept)))) => {
+                c.peer.name = c.name.clone();
                 inner.make_mine(&c.peer, c.addr);
                 return Ok(c.peer);
             }
@@ -2369,6 +2589,7 @@ fn info(id: TransferId, direction: Direction, peer: Option<Peer>, title: String,
         stalled: false,
         unconfirmed: false,
         code: None,
+        no_code: false,
         link: None,
         fingerprint: String::new(),
         number: [0; 16],
@@ -2529,7 +2750,7 @@ fn conclude(inner: &Inner, mut i: TransferInfo, state: TransferState, stats: Opt
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_task(inner: Arc<Inner>, id: TransferId, to: Target, paths: Vec<PathBuf>, claim: Option<Secret>, number: [u8; 16], check: Option<Check>, from: Origin, mut cancel: watch::Receiver<bool>) {
+async fn send_task(inner: Arc<Inner>, id: TransferId, mut to: Target, paths: Vec<PathBuf>, claim: Option<Secret>, number: [u8; 16], check: Option<Check>, from: Origin, mut cancel: watch::Receiver<bool>) {
     // Known from History if not from the network, so even one that can't be reached has a
     // line in History.
     let known_peer = match &to {
@@ -2682,6 +2903,14 @@ async fn send_task(inner: Arc<Inner>, id: TransferId, to: Target, paths: Vec<Pat
         // from then on), a dead line is worth riding out: Wi-Fi roaming, a router restarting,
         // the other laptop waking up.
         let started = retries > 0 || stats.is_some();
+        // Whoever accepted at a typed address is who the rest goes to, not whoever has that address
+        // next: the person checked who it was once.
+        if stats.is_some()
+            && matches!(to, Target::Address(_))
+            && let Some(p) = &i.peer
+        {
+            to = Target::Device(p.id);
+        }
         if !started || retries >= RECONNECT_DELAYS.len() || inner.closing.load(Ordering::Relaxed) {
             if all_sent {
                 // Asked by hand, and the other device never reached to ask: why is said, so the
@@ -2767,7 +2996,9 @@ async fn send_attempt(inner: &Arc<Inner>, i: &mut TransferInfo, to: &Target, out
         _ = cancel.changed() => return Attempt::Over(TransferState::Cancelled { by_peer: false }, None),
     };
     i.peer = Some(c.peer.clone());
-    i.code = c.code.clone();
+    // Not known until the other person is asked; never the last attempt's.
+    i.code = None;
+    i.no_code = matches!(c.check, CheckCode::None);
     i.addr = Some(c.addr);
 
     // The receive-once code read off the other device, first: it lets this in without asking.
@@ -2793,17 +3024,34 @@ async fn send_attempt(inner: &Arc<Inner>, i: &mut TransferInfo, to: &Target, out
     // Asked by hand, an answer is quick: one that doesn't come in a minute isn't coming, and
     // that's said, rather than waited on as long as the last word of a send.
     let by_hand = ask && !rest;
-    let answer = tokio::select! {
-        biased;
-        _ = cancel.changed() => {
-            let _ = c.out.send(&Msg::Cancel).await;
-            return Attempt::Over(TransferState::Cancelled { by_peer: false }, None);
-        }
-        a = c.incoming.recv() => a,
-        _ = tokio::time::sleep(if by_hand { ASK_GIVE_UP } else { transfer::FINISH_GIVE_UP }), if checking => {
-            let _ = c.out.send(&Msg::Cancel).await;
-            i.unconfirmed = true;
-            return Attempt::Over(TransferState::Failed(if by_hand { not_checked("The other device didn't answer") } else { transfer::UNCONFIRMED.to_owned() }), None);
+    let answer = loop {
+        let answer = tokio::select! {
+            biased;
+            _ = cancel.changed() => {
+                let _ = c.out.send(&Msg::Cancel).await;
+                return Attempt::Over(TransferState::Cancelled { by_peer: false }, None);
+            }
+            a = c.incoming.recv() => a,
+            _ = tokio::time::sleep(if by_hand { ASK_GIVE_UP } else { transfer::FINISH_GIVE_UP }), if checking => {
+                let _ = c.out.send(&Msg::Cancel).await;
+                i.unconfirmed = true;
+                return Attempt::Over(TransferState::Failed(if by_hand { not_checked("The other device didn't answer") } else { transfer::UNCONFIRMED.to_owned() }), None);
+            }
+        };
+        // The other person is being asked: the code they see. Told once, and only the number that
+        // was sealed (a second is unexpected, below).
+        match (answer, std::mem::replace(&mut c.check, CheckCode::None)) {
+            (Some(Ok(Frame::Msg(Msg::Reveal(theirs)))), CheckCode::Sealed { session, nonce, seal }) => {
+                if session.seal(&theirs) != seal {
+                    let _ = c.out.send(&Msg::Cancel).await;
+                    return Attempt::Over(TransferState::Failed(WRONG_SEAL.to_owned()), None);
+                }
+                i.code = Some(session.code(&nonce, &theirs));
+                // Asked about again after the line dropped: it waits for an answer like any other.
+                i.state = TransferState::Waiting;
+                inner.sink.event(Event::Transfer(i.clone()));
+            }
+            (answer, _) => break answer,
         }
     };
     let resume = match answer {
@@ -2854,9 +3102,15 @@ async fn send_attempt(inner: &Arc<Inner>, i: &mut TransferInfo, to: &Target, out
     let stats = Arc::new(Stats::default());
     stats.bytes.store(offsets.iter().sum(), Ordering::Relaxed);
     let ticker = spawn_ticker(inner.clone(), i.clone(), stats.clone());
-    let r = transfer::send_files(&mut c.out, &mut c.incoming, jobs, &stats, inner.pool.clone(), &inner.closing, cancel).await;
+    let r = tokio::select! {
+        r = transfer::send_files(&mut c.out, &mut c.incoming, jobs, &stats, inner.pool.clone(), &inner.closing, cancel) => r.map_err(|f| inner.told(&c.peer.id, f)),
+        _ = line_dead(c.line) => Err(Failure::Connection(io::ErrorKind::TimedOut.into())),
+    };
     ticker.abort();
-    let _ = c.out.w.shutdown_ok().await;
+    // Not for long: a line that has gone would keep this waiting to say goodbye, and trying again
+    // waits for it.
+    let goodbye = if matches!(r, Err(Failure::Connection(_))) { Duration::from_secs(1) } else { HANDSHAKE };
+    let _ = timeout(goodbye, c.out.w.shutdown_ok()).await;
     let moved = stats.bytes.load(Ordering::Relaxed) > 0;
     match r {
         Ok(()) => Attempt::Over(TransferState::Done, Some(stats)),
@@ -2950,15 +3204,30 @@ impl Inner {
         }
         let seen = self.seen.lock().unwrap();
         let manual = self.manual.lock().unwrap();
-        seen.get(id).or_else(|| manual.get(id)).map(|s| Peer { id: s.id, name: s.name.clone(), kind: s.kind })
+        seen.get(id).or_else(|| manual.get(id)).map(|s| Peer { id: s.id, name: proto::name_without_a_code(&s.name), kind: s.kind })
+    }
+
+    /// What the other device said went wrong, without its own words unless it's this person's: like
+    /// its name, they could hold a code it wants read.
+    fn told(&self, from: &DeviceId, f: Failure) -> Failure {
+        match f {
+            Failure::PeerAborted(why, _) if self.trust.lock().unwrap().get(from).is_none() => Failure::PeerAborted(why, String::new()),
+            f => f,
+        }
+    }
+
+    /// A device as shown, from the name it gave.
+    fn shown(&self, id: DeviceId, hello: &Hello) -> Peer {
+        let own = self.trust.lock().unwrap().get(&id).is_some();
+        Peer { id, name: if own { hello.name.clone() } else { proto::name_without_a_code(&hello.name) }, kind: hello.kind }
     }
 }
 
 /// Decrements the pending-request count when dropped.
-struct PendingSlot<'a>(&'a AtomicUsize);
-impl Drop for PendingSlot<'_> {
+struct PendingSlot(Arc<Inner>);
+impl Drop for PendingSlot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.0.pending.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -3027,6 +3296,13 @@ async fn check_answer(inner: &Inner, from: &DeviceId, fingerprint: &str, offer: 
     }
 }
 
+/// The room a transfer's kept data already has on the disk: for each file, what it takes or what
+/// arrived of it, whichever is more, and never more than the file needs.
+fn room_held(plan: &Plan, held: &[u64], entries: &[Entry]) -> u64 {
+    let files = plan.paths.iter().zip(held).zip(entries).filter(|(_, e)| e.kind == proto::EntryKind::File);
+    files.map(|((path, &held), e)| crate::fsx::room_taken(path).max(held).min(e.size)).sum()
+}
+
 /// `pass`: the secret of a receive-once code this device showed and the sender read, which lets it
 /// in without asking.
 /// `check`: only asked whether it's here ([`Msg::Check`]): whether the rest may follow, and
@@ -3051,6 +3327,15 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
                 return;
             }
             Some(false) => {
+                // The sender only comes back once it has given up on the connection before. If
+                // that one has gone quiet here too, it stops now and leaves what it has to this
+                // one, not when it's found dead most of a minute later. (Only asking changes
+                // nothing.)
+                if check.is_none_or(|(rest, _)| rest)
+                    && let Some(n) = inner.replaced.lock().unwrap().get(&(c.peer.id, offer.transfer))
+                {
+                    n.notify_waiters();
+                }
                 tokio::select! {
                     _ = timeout(Duration::from_secs(1), changed) => {}
                     // This sender gave up meanwhile (gone, or withdrew): nothing to wait for.
@@ -3130,7 +3415,7 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
         let _ = c.out.send(&decline(DeclineReason::Busy)).await;
         return;
     }
-    let mut slot = asks.then(|| PendingSlot(&inner.pending));
+    let mut slot = asks.then(|| PendingSlot(inner.clone()));
     let o = offer.clone();
     let d = dest.clone();
     let inn = inner.clone();
@@ -3225,17 +3510,26 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
             inner.partials.lock().unwrap().release(&record(held.clone(), false));
         }
     };
-    if let Some(free) = crate::fsx::free_space(&dest)
-        && free < plan.total_bytes.saturating_sub(resume_from).saturating_add(SPACE_MARGIN)
+    let mut needed = plan.total_bytes.saturating_sub(resume_from).saturating_add(SPACE_MARGIN);
+    let free = crate::fsx::free_space(&dest);
+    if resume_from > 0 && free.is_some_and(|f| f < needed) {
+        // Files begun last time took their whole room then, not just what arrived of them.
+        let (p, h, o) = (plan.clone(), held.clone(), offer.clone());
+        let have = tokio::task::spawn_blocking(move || room_held(&p, &h, &o.entries)).await.unwrap_or(resume_from);
+        needed = plan.total_bytes.saturating_sub(have).saturating_add(SPACE_MARGIN);
+    }
+    if let Some(free) = free
+        && free < needed
     {
         shelve(&inner);
         let _ = c.out.send(&decline(DeclineReason::NoSpace)).await;
-        return conclude(&inner, i, TransferState::Failed(format!("{} tried to send {}, but there isn't enough free space", c.peer.name, human_bytes(plan.total_bytes))), None);
+        return conclude(&inner, i, TransferState::Failed(format!("{} tried to send {}, but there isn't enough free space: free up {} and have it sent again", c.peer.name, human_bytes(plan.total_bytes), human_bytes(needed - free))), None);
     }
     i.title = manifest::title_of(&plan.tops.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
 
     let (cancel_tx, mut cancel) = watch::channel(false);
-    let (decide_tx, decide_rx) = oneshot::channel();
+    let (decide_tx, mut decide_rx) = oneshot::channel();
+    let (shown_tx, mut shown_rx) = oneshot::channel();
     // Accepted without asking: from one of this person's own devices, or carrying on with files
     // this device already said yes to from this same device, interrupted a few minutes ago.
     let resumes_recent = resume_from > 0 && kept_when.is_some_and(|w| store::now_secs() - w <= AUTO_RESUME_SECS);
@@ -3251,9 +3545,9 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
             let _ = c.out.send(&decline(DeclineReason::Busy)).await;
             return;
         }
-        slot = Some(PendingSlot(&inner.pending));
+        slot = Some(PendingSlot(inner.clone()));
     }
-    let _slot = slot;
+    let mut _slot = slot;
     // One that will ask is checked against who may send with the list held: narrowing that turns
     // down what's waiting in it (apply_settings), so either this sees the new setting or that
     // sees this. Otherwise a request got ready while it changed would be asked about anyway.
@@ -3261,7 +3555,7 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
         let mut transfers = inner.transfers.lock().unwrap();
         let allowed = auto || allowed_now(&inner, &trusted, coded);
         if allowed {
-            transfers.insert(id, Ctl { cancel: cancel_tx, decide: Some(decide_tx), retry: None, finished: false, sent: None, recorded: None, unconfirmed: false, from: Origin::default() });
+            transfers.insert(id, Ctl { cancel: cancel_tx, decide: Some(decide_tx), shown: Some(shown_tx), retry: None, finished: false, sent: None, recorded: None, unconfirmed: false, from: Origin::default() });
         }
         allowed
     };
@@ -3278,6 +3572,12 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
     } else {
         // The names things will be saved under: cleaned, and numbered if taken.
         let names = plan.tops.iter().take(5).map(|t| t.name.clone()).collect();
+        let (code, reveal) = match &c.check {
+            CheckCode::Ready { code, nonce } => (Some(code.clone()), Some(*nonce)),
+            _ => (None, None),
+        };
+        // Still to be told to the sender; and whether it has been.
+        let (mut reveal, mut revealed) = (reveal, false);
         inner.sink.event(Event::Incoming(IncomingRequest {
             id,
             peer: c.peer.clone(),
@@ -3289,26 +3589,47 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
             names,
             items: request_items(&offer.entries, &plan.tops),
             tops: plan.tops.len(),
-            code: c.code.clone().unwrap_or_default(),
+            code,
         }));
-        let decision = tokio::select! {
-            d = decide_rx => d.unwrap_or(Answer::Decline),
-            _ = tokio::time::sleep(DECISION) => {
-                inner.sink.event(Event::IncomingWithdrawn(id));
-                shelve(&inner);
-                let _ = c.out.send(&decline(DeclineReason::Timeout)).await;
-                return conclude(&inner, i, TransferState::Declined(DeclineReason::Timeout), None);
-            }
-            m = c.incoming.recv() => {
-                // The sender gave up (or broke the protocol) before we answered.
-                inner.sink.event(Event::IncomingWithdrawn(id));
-                shelve(&inner);
-                let by_peer = matches!(m, Some(Ok(Frame::Msg(Msg::Cancel))));
-                return conclude(&inner, i, if by_peer { TransferState::Cancelled { by_peer: true } } else { TransferState::Failed("The sender disconnected".into()) }, None);
-            }
+        let too_long = tokio::time::sleep(DECISION);
+        tokio::pin!(too_long);
+        let decision = loop {
+            break tokio::select! {
+                biased;
+                // On screen here: only now does the sender learn what makes the code. Gone
+                // already, and it's said below.
+                shown = &mut shown_rx, if reveal.is_some() => {
+                    if let (Ok(()), Some(nonce)) = (shown, reveal.take()) {
+                        revealed = true;
+                        let _ = c.out.send(&Msg::Reveal(nonce)).await;
+                    }
+                    continue;
+                }
+                d = &mut decide_rx => d.unwrap_or(Answer::Decline),
+                _ = &mut too_long => {
+                    inner.sink.event(Event::IncomingWithdrawn(id));
+                    shelve(&inner);
+                    let _ = c.out.send(&decline(DeclineReason::Timeout)).await;
+                    return conclude(&inner, i, TransferState::Declined(DeclineReason::Timeout), None);
+                }
+                m = c.incoming.recv() => {
+                    // The sender gave up (or broke the protocol) before we answered.
+                    inner.sink.event(Event::IncomingWithdrawn(id));
+                    shelve(&inner);
+                    if revealed && let Some(slot) = _slot.take() {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(PENDING_REST).await;
+                            drop(slot);
+                        });
+                    }
+                    let by_peer = matches!(m, Some(Ok(Frame::Msg(Msg::Cancel))));
+                    return conclude(&inner, i, if by_peer { TransferState::Cancelled { by_peer: true } } else { TransferState::Failed("The sender disconnected".into()) }, None);
+                }
+            };
         };
         // Who may send changed while it waited: as if it had come in now.
-        if decision == Answer::AcceptMine && c.code.is_some() && allowed_now(&inner, &trusted, coded) {
+        if decision == Answer::AcceptMine && revealed && allowed_now(&inner, &trusted, coded) {
+            c.peer.name = c.name.clone();
             inner.make_mine(&c.peer, c.addr);
         }
         decision != Answer::Decline
@@ -3406,7 +3727,16 @@ async fn receive(inner: Arc<Inner>, mut c: Conn, offer: Offer, pass: Option<Secr
         }
         true
     };
-    let r = transfer::receive_files(&mut c.out, &mut c.incoming, plan.clone(), offer.entries, stats.clone(), inner.pool.clone(), held.clone(), &mut cancel, &mark).await;
+    let replaced = Arc::new(tokio::sync::Notify::new());
+    inner.replaced.lock().unwrap().insert((from, number), replaced.clone());
+    let r = transfer::receive_files(&mut c.out, &mut c.incoming, plan.clone(), offer.entries, stats.clone(), inner.pool.clone(), held.clone(), &mut cancel, &replaced, &mark).await.map_err(|f| inner.told(&c.peer.id, f));
+    // Only its own: the same number with other files (they changed since) is another receive.
+    {
+        let mut all = inner.replaced.lock().unwrap();
+        if all.get(&(from, number)).is_some_and(|n| Arc::ptr_eq(n, &replaced)) {
+            all.remove(&(from, number));
+        }
+    }
     ticker.abort();
     lander.abort();
     checkpoints.abort();
@@ -3494,6 +3824,23 @@ mod tests {
     use crate::identity::DeviceId;
     use crate::store;
     use std::collections::VecDeque;
+
+    /// What `line_dead` ends with: a send stuck on a full line has to come unstuck, or it would
+    /// wait a quarter of an hour to say goodbye before trying again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn hanging_up_frees_a_send_stuck_on_a_full_line() {
+        use tokio::io::AsyncWriteExt;
+        let there = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut tcp = tokio::net::TcpStream::connect(there.local_addr().unwrap()).await.unwrap();
+        let _never_reads = there.accept().await.unwrap();
+        let line = super::line(&tcp);
+        let data = vec![0u8; 1 << 20];
+        let soon = std::time::Duration::from_millis(300);
+        while tokio::time::timeout(soon, tcp.write_all(&data)).await.is_ok() {}
+        super::hang_up(line);
+        assert!(tokio::time::timeout(soon, tcp.write_all(&data)).await.expect("still stuck").is_err());
+    }
 
     #[test]
     fn letting_go_of_what_was_being_put_in_place_says_it_cant_tell() {

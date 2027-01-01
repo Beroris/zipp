@@ -109,7 +109,7 @@ pub fn server_config(identity: &Identity) -> Result<Arc<rustls::ServerConfig>, r
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![CertificateDer::from(identity.cert_der.clone())], key(identity))?;
-    cfg.alpn_protocols = vec![crate::ALPN.to_vec()];
+    cfg.alpn_protocols = vec![crate::ALPN.to_vec(), crate::ALPN_OLD.to_vec()];
     cfg.send_tls13_tickets = 0;
     cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     Ok(Arc::new(cfg))
@@ -122,7 +122,7 @@ pub fn client_config(identity: &Identity, expect: Option<DeviceId>) -> Result<Ar
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(vec![CertificateDer::from(identity.cert_der.clone())], key(identity))?;
-    cfg.alpn_protocols = vec![crate::ALPN.to_vec()];
+    cfg.alpn_protocols = vec![crate::ALPN.to_vec(), crate::ALPN_OLD.to_vec()];
     cfg.resumption = rustls::client::Resumption::disabled();
     Ok(Arc::new(cfg))
 }
@@ -137,13 +137,13 @@ pub fn peer_id(conn: &rustls::CommonState) -> Option<DeviceId> {
     conn.peer_certificates().and_then(|c| c.first()).map(|c| DeviceId::of_certificate(c))
 }
 
-/// A 6-digit code both sides derive from the TLS session (RFC 8446 exporter). A
-/// machine-in-the-middle ends up with two different sessions, so the users would see two
-/// different codes. Comparing them is what makes marking a device as your own safe on an
-/// untrusted network.
-pub fn pairing_code<D>(conn: &rustls::ConnectionCommon<D>) -> Option<String> {
-    let mut out = [0u8; 8];
-    conn.export_keying_material(&mut out, b"EXPORTER-zipp-pairing", None).ok()?;
-    let n = u64::from_be_bytes(out) % 1_000_000;
-    Some(format!("{:03} {:03}", n / 1000, n % 1000))
+/// Whether both sides know the code people compare now ([`crate::pairing`]). If not, the other
+/// device's Zipp is older than it.
+pub fn makes_codes(conn: &rustls::CommonState) -> bool {
+    conn.alpn_protocol() == Some(crate::ALPN)
+}
+
+/// 32 bytes only the two ends of this TLS session have (RFC 8446 exporter), for the code.
+pub fn channel<D>(conn: &rustls::ConnectionCommon<D>) -> Option<[u8; 32]> {
+    conn.export_keying_material([0u8; 32], b"EXPORTER-zipp-pairing-2", None).ok()
 }

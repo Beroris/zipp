@@ -168,7 +168,7 @@ fn look_around(ctx: &mut Ctx, wait: Duration, done: impl Fn(&[Device]) -> bool) 
 }
 
 fn matches(d: &Device, what: &str) -> bool {
-    d.name.eq_ignore_ascii_case(what) || d.id.short().eq_ignore_ascii_case(what) || d.id.to_text().eq_ignore_ascii_case(what)
+    d.name.eq_ignore_ascii_case(what) || d.given.eq_ignore_ascii_case(what) || d.id.short().eq_ignore_ascii_case(what) || d.id.to_text().eq_ignore_ascii_case(what)
 }
 
 fn device_line(d: &Device) -> String {
@@ -380,11 +380,13 @@ struct Progress {
     /// "Waiting for … to accept", said only if it still waits a moment later: your own
     /// devices accept at once.
     pending: Option<(Instant, String)>,
+    /// Whether that line has the code to compare yet.
+    coded: bool,
 }
 
 impl Progress {
     fn new() -> Progress {
-        Progress { last: None, open: false, logged_pct: 0, drawn_at: Instant::now() - Duration::from_secs(1), started: Instant::now(), pending: None }
+        Progress { last: None, open: false, logged_pct: 0, drawn_at: Instant::now() - Duration::from_secs(1), started: Instant::now(), pending: None, coded: false }
     }
 
     fn line(&mut self, ctx: &mut Ctx, s: String) {
@@ -414,9 +416,19 @@ impl Progress {
         match &t.state {
             TransferState::Preparing => {}
             TransferState::Connecting if changed => self.line(ctx, format!("Connecting to {peer}…")),
-            TransferState::Waiting if changed && sending => {
-                let code = t.code.as_deref().map(|c| format!(" Code: {c}")).unwrap_or_default();
-                self.pending = Some((Instant::now(), format!("Waiting for {peer} to accept.{code}")));
+            // Again when the code comes, which is once the person over there is asked.
+            TransferState::Waiting if sending && (changed || t.code.is_some() != self.coded) => {
+                self.coded = t.code.is_some();
+                let waiting = format!("Waiting for {peer} to accept.");
+                let line = match &t.code {
+                    Some(c) => format!("Code: {c}. {waiting}"),
+                    None if t.no_code => format!("Zipp on {peer} is an older version: ignore any code it shows, and update it before adding this device there. {waiting}"),
+                    // Without the other device's name, which could pass for one.
+                    None if t.link.is_none() => "No code yet. Waiting for an answer.".to_owned(),
+                    None => waiting,
+                };
+                let since = self.pending.take().map_or_else(Instant::now, |(at, _)| at);
+                self.pending = Some((since, line));
             }
             TransferState::Reconnecting if changed => self.line(ctx, "The connection dropped. Reconnecting…".into()),
             TransferState::Transferring => {
@@ -625,8 +637,14 @@ fn question(
     if r.resume_from > 0 {
         ctx.say(format!("It carries on from {} received earlier.", human_bytes(r.resume_from)));
     }
-    ctx.say(format!("If {} is yours and shows the code {}, answer \"mine\" and it will send without asking from now on.", r.peer.name, r.code));
-    ctx.put("Accept? [y]es, [n]o or [m]ine: ");
+    // It's this one's turn: the sender shows the code from now on.
+    ctx.engine.asking(r.id);
+    match &r.code {
+        Some(code) => ctx.say(format!("If {} is yours and shows the code {code} (all 8 digits), answer \"mine\" and it will send without asking from now on.", r.peer.name)),
+        None => ctx.say(format!("Update Zipp on {}: its version has no code to compare, so it can't be added to your devices here. You can still accept this.", r.peer.name)),
+    }
+    let choices = if r.code.is_some() { "[y]es, [n]o or [m]ine" } else { "[y]es or [n]o" };
+    ctx.put(format!("Accept? {choices}: "));
     loop {
         if ctx.stopped() {
             return None;
@@ -635,8 +653,8 @@ fn question(
             Ok(a) => match a.trim().to_ascii_lowercase().as_str() {
                 "y" | "yes" => return Some(Answer::Yes),
                 "n" | "no" => return Some(Answer::No),
-                "m" | "mine" => return Some(Answer::Mine),
-                _ => ctx.put("Answer y, n or m: "),
+                "m" | "mine" if r.code.is_some() => return Some(Answer::Mine),
+                _ => ctx.put(if r.code.is_some() { "Answer y, n or m: " } else { "Answer y or n: " }),
             },
             Err(RecvTimeoutError::Disconnected) => return None,
             Err(RecvTimeoutError::Timeout) => {}
@@ -758,7 +776,7 @@ fn share(args: &[String], ctx: &mut Ctx) -> i32 {
         ctx.say("Open this in any browser on this network:");
     }
     ctx.say(format!("  {}", info.url));
-    ctx.say("Anyone on this network with the link can download them. Ctrl-C to stop sharing.");
+    ctx.say("Anyone on this network with the link can download them, and it isn't encrypted. Ctrl-C to stop sharing.");
     while !ctx.stopped() {
         match events.recv_timeout(TICK) {
             Ok(Event::Downloaded { count, .. }) => ctx.say(format!("Downloaded {} so far.", if count == 1 { "once".into() } else { format!("{count} times") })),

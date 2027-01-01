@@ -731,6 +731,16 @@ fn main() {
     app.set_sharing(true);
     app.set_share_networks(model(vec![s("Wi-Fi · 192.168.1.20"), s("Tailscale · 100.101.2.3")]));
     render(&window, least, &dir.join(format!("smallest-code-share-{tag}@{scale}x.png")));
+    // Taller still: with what happened to it said over two lines.
+    app.set_share_problem(s("Couldn't share that: Budget.xlsx can't be read. The link shared before still works."));
+    app.set_share_retry(true);
+    render(&window, least, &dir.join(format!("smallest-code-share-failed-{tag}@{scale}x.png")));
+    app.set_share_problem(s(""));
+    app.set_share_retry(false);
+    // And nothing shared yet.
+    app.set_sharing(false);
+    render(&window, least, &dir.join(format!("smallest-code-share-none-{tag}@{scale}x.png")));
+    app.set_sharing(true);
     // Closing the window (not kept in the notification area) would quit and stop the link:
     // asked first.
     app.set_code_open(false);

@@ -22,5 +22,9 @@ fn main() {
     // Take every DLL the program names from Windows' own folder. See `src/system.rs`.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
+        // One of its functions is really in cryptbase.dll, which Windows would look for beside the
+        // program first, before `main` can say otherwise. So it's loaded at first use, after that.
+        println!("cargo:rustc-link-arg=/DELAYLOAD:advapi32.dll");
+        println!("cargo:rustc-link-arg=delayimp.lib");
     }
 }

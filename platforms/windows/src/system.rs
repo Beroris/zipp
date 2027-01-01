@@ -44,6 +44,27 @@ mod tests {
         }
     }
 
+    /// advapi32 is loaded at first use, not with the program (see `build.rs`): its name is among
+    /// the late ones, and not in the program's own list.
+    #[test]
+    #[cfg(all(target_env = "msvc", target_pointer_width = "64"))]
+    fn advapi32_is_loaded_late() {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        let names = |directory: usize, size: usize, name: usize| unsafe {
+            let base = GetModuleHandleW(None).unwrap().0 as *const u8;
+            let long = |at: usize| (base.add(at) as *const u32).read_unaligned() as usize;
+            let mut at = long(long(0x3C) + 24 + 112 + directory * 8);
+            let mut found = Vec::new();
+            while at != 0 && long(at + name) != 0 {
+                found.push(std::ffi::CStr::from_ptr(base.add(long(at + name)) as _).to_string_lossy().to_lowercase());
+                at += size;
+            }
+            found
+        };
+        assert!(!names(1, 20, 12).contains(&"advapi32.dll".to_owned()));
+        assert!(names(13, 32, 4).contains(&"advapi32.dll".to_owned()));
+    }
+
     /// Nor does it name the Visual C++ runtime, which a PC may not have.
     #[test]
     #[cfg(target_env = "msvc")]

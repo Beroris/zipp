@@ -108,6 +108,15 @@ impl Shell for DesktopShell {
         os::spawn(cmd, &[path.as_os_str()])
     }
 
+    fn system_name(&self) -> String {
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        if cfg!(target_os = "macos") {
+            zipp_core::report::mac_name(&read("/System/Library/CoreServices/SystemVersion.plist"))
+        } else {
+            zipp_core::report::linux_name(&read("/etc/os-release"))
+        }
+    }
+
     fn open_url(&self, url: &str) {
         // Checked again here: only a web address ever reaches the system, never a file.
         let Some(url) = zipp_core::proto::clean_link(url) else { return };

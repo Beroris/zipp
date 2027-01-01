@@ -326,6 +326,10 @@ impl Shell for WinShell {
         r.0 as usize > 32 || self.reveal(path)
     }
 
+    fn system_name(&self) -> String {
+        zipp_core::report::windows_name(util::os_build())
+    }
+
     fn open_url(&self, url: &str) {
         // Checked again here: only a web address ever reaches the shell, never a file or an
         // app's own scheme.

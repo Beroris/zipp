@@ -12,6 +12,7 @@ mod drop;
 mod host;
 mod secret;
 mod shell;
+mod system;
 mod util;
 
 use std::path::PathBuf;
@@ -73,6 +74,7 @@ fn wait_for_exit(pid: u32, ms: u32) {
 }
 
 fn main() {
+    system::only_system_dlls();
     let args = parse_args();
     util::set_profile(args.profile.as_deref());
 

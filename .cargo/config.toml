@@ -1,0 +1,6 @@
+# Build the C runtime into the program on Windows. Without this, Zipp needs Microsoft's Visual C++
+# runtime, which a new PC may not have, and doesn't start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

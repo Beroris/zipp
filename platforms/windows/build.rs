@@ -19,4 +19,8 @@ fn main() {
     let rc_path = res_dir.join("app.rc");
     std::fs::write(&rc_path, rc).unwrap();
     embed_resource::compile(&rc_path, embed_resource::NONE).manifest_required().unwrap();
+    // Take every DLL the program names from Windows' own folder. See `src/system.rs`.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
+    }
 }

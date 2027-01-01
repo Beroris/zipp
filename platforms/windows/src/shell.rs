@@ -75,9 +75,9 @@ pub fn set_menu_theme(dark: bool) {
     // Windows' own apps use them for dark context menus. Where they're missing, menus stay light.
     type SetMode = unsafe extern "system" fn(i32) -> i32;
     type Flush = unsafe extern "system" fn();
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
     unsafe {
-        let Ok(lib) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+        let Ok(lib) = crate::system::load_library(w!("uxtheme.dll")) else { return };
         let (Some(set), Some(flush)) = (GetProcAddress(lib, PCSTR(135 as *const u8)), GetProcAddress(lib, PCSTR(136 as *const u8))) else { return };
         let set: SetMode = std::mem::transmute(set);
         let flush: Flush = std::mem::transmute(flush);

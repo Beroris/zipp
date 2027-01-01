@@ -981,12 +981,12 @@ fn somebody_in_the_middle_gets_two_different_codes() {
     });
     assert_ne!(there.code, Some(here));
     // Nor can they write the other side's code where it would be read.
-    assert_eq!(there.peer.name, "Bob's PC #### ####");
+    assert_eq!(there.peer.name, "Bob's PC ###9 1307");
     b.engine.respond(there.id, false);
     sit.join().unwrap();
     let end = a.wait_final(id);
     assert!(matches!(end.state, TransferState::Declined(_)));
-    assert_eq!(end.peer.unwrap().name, "Bob's PC #### ####");
+    assert_eq!(end.peer.unwrap().name, "Bob's PC ###9 1307");
 }
 
 #[test]

@@ -758,7 +758,7 @@ fn share(args: &[String], ctx: &mut Ctx) -> i32 {
         ctx.say("Open this in any browser on this network:");
     }
     ctx.say(format!("  {}", info.url));
-    ctx.say("Anyone on this network with the link can download them. Ctrl-C to stop sharing.");
+    ctx.say("Anyone on this network with the link can download them, and it isn't encrypted. Ctrl-C to stop sharing.");
     while !ctx.stopped() {
         match events.recv_timeout(TICK) {
             Ok(Event::Downloaded { count, .. }) => ctx.say(format!("Downloaded {} so far.", if count == 1 { "once".into() } else { format!("{count} times") })),

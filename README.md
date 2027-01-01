@@ -2,7 +2,7 @@
 
 # Zipp
 
-Send files and folders between your devices on the same network, quickly and privately. No account, no cloud, no ads and no telemetry: files go straight from one device to the other, encrypted.
+Send files and folders between your devices on the same network, quickly and privately. No account, no cloud, no ads and no telemetry: files go straight from one device to the other, encrypted. The one exception is a link you share for someone without Zipp, which isn't encrypted.
 
 > Early development. The Windows app works end to end; macOS, Linux and iOS are catching up.
 
@@ -34,10 +34,10 @@ On a Mac, a Linux desktop or an iPhone, build it from source for now (below).
 ## How it works
 
 - **Finds devices by itself** on Wi-Fi or Ethernet (DNS-SD over mDNS), or by typing an IP address.
-- **Encrypted and authenticated.** Every connection is TLS 1.3, and both devices prove who they are with their own key. A device's ID is the fingerprint of that key, so another device can copy its name but not its identity.
+- **Encrypted and authenticated.** Every connection between two devices with Zipp is TLS 1.3, and both devices prove who they are with their own key. A device's ID is the fingerprint of that key, so another device can copy its name but not its identity.
 - **You approve what arrives.** Every incoming transfer asks first (once: if the connection drops part-way, the rest follows without asking again). The first time one of your own devices sends, say it's yours: check that both screens show the same 6-digit code and pick "Mine", and from then on it sends without asking. Or choose to receive only from your own devices.
 - **QR codes, no numbers.** Scan a computer's code with your phone and each becomes the other's own device, both ways. Show a "Receive once" code and whoever scans it can send you one thing without a prompt, even if you only take files from your own devices.
-- **A link for people without Zipp.** Share files as a link (and a QR code): any phone's browser on the same Wi-Fi sees previews of the photos and videos and downloads them straight from your device, one by one or all at once as a zip. It stops when you close the dialog.
+- **A link for people without Zipp.** Share files as a link (and a QR code): any phone's browser on the same Wi-Fi sees previews of the photos and videos and downloads them straight from your device, one by one or all at once as a zip. It works until you stop sharing or quit Zipp. A link is plain HTTP, not encrypted: anyone who can watch the network's traffic could see the files, so send private ones from Zipp to Zipp.
 - **Watch it arrive.** The receiving device shows what's coming as it lands: previews of the photos and videos filling in, with the percentage and time left. On a computer it's a card in the corner of the screen (on Windows, even with Zipp's window closed). On an iPhone it's a sheet in the app, a Live Activity on the Lock Screen and in the Dynamic Island, and a notification with a preview if Zipp wasn't on screen when it finished.
 - **Keeps going when you switch apps.** On an iPhone a transfer under way carries on for a while after you leave Zipp, and picks up where it left off if iOS stops it.
 - **Opens what arrives with a tap.** A received file opens in its app, and on a phone everything previews right there, ready to share or save to Photos. Programs are never opened with one click: they're shown in their folder instead.
@@ -56,7 +56,8 @@ pwsh scripts/package-windows.ps1        # Windows: the installer and portable co
 sh scripts/package-macos.sh --install   # macOS: builds Zipp.app and puts it in Applications
 sh scripts/install-linux.sh             # Linux: the app, with an entry in the app menu, and the zipp command
 cargo build --release -p zipp-cli       # the zipp command alone: target/release/zipp-cli
-pwsh scripts/package-linux.ps1          # Windows: the command for Linux (x86_64 and arm64) in dist\nsh scripts/package-ios.sh               # iOS Simulator: dist/ios-sim/Zipp.app
+pwsh scripts/package-linux.ps1          # Windows: the command for Linux (x86_64 and arm64) in dist\
+sh scripts/package-ios.sh               # iOS Simulator: dist/ios-sim/Zipp.app
 sh scripts/package-ios.sh --install     # iPhone: signs, installs and opens it
 cargo test -p zipp-core -p zipp-ui -p zipp-cli
 ```

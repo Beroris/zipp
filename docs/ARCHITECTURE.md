@@ -182,8 +182,9 @@ reads codes with AVFoundation (`platforms/ios/swift/Pair.swift`), and the system
 `share.rs` serves picked files to any browser on the network, for people without Zipp. It's
 plain HTTP/1.1 on Zipp's own port: a connection whose first byte isn't a TLS handshake's (0x16)
 is handed to it, so nothing new needs to get through a firewall. The path is a random 96-bit
-token; anything else gets "not found", and so does everything once sharing stops (when the dialog
-or the window closes). The page lists each file to download and offers all of them as a zip.
+token; anything else gets "not found", and so does everything once sharing stops (with Stop
+sharing, or when Zipp quits). The app says beside the link that it isn't encrypted. The page lists
+each file to download and offers all of them as a zip.
 
 The zip is stored, not compressed, with Zip64 only where sizes need it. Every CRC is worked out in
 the background as soon as sharing starts, so the zip's length is known before its first byte and

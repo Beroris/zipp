@@ -48,7 +48,7 @@ mod tests {
     #[test]
     #[cfg(target_env = "msvc")]
     fn the_c_runtime_is_built_in() {
-        assert!(cfg!(target_feature = "crt-static"), ".cargo/config.toml wasn't used");
+        const { assert!(cfg!(target_feature = "crt-static"), ".cargo/config.toml wasn't used") };
     }
 
     #[test]

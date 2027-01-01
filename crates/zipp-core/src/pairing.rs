@@ -17,7 +17,7 @@
 //! The receiver's number is fixed before it learns the sender's, and the sender's is told before
 //! it learns the receiver's, so neither can be picked to make a code come out. Whoever is in the
 //! middle plays both parts and is held to both. Each guess takes another request on the
-//! receiver's screen or another send by the sender, and one in a hundred million is right.
+//! receiver's screen, another send, or one of a send's five reconnects, and one in a hundred million is right.
 //!
 //! It has eight digits because the codes of versions up to 1.1 have six, and come from the session
 //! alone. Each device only knows the version of whoever it's talking to, so with one old device

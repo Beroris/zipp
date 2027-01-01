@@ -900,7 +900,7 @@ pub async fn receive_files<W: AsyncWrite + Unpin>(
                     // Every file starts exactly where this side said it would: 0, or what it
                     // already holds.
                     if in_file.is_some() || files.get(next) != Some(&index) || offset != starts[index as usize] {
-                        return Err(Failure::Protocol(format!("unexpected file {index}")));
+                        return Err(Failure::Protocol("unexpected file".into()));
                     }
                     in_file = Some(sizes[index as usize] - offset);
                     waiting.cmds.push(WriteCmd::Start(index, offset));

@@ -32,6 +32,9 @@ use tokio::time::timeout;
 
 pub type TransferId = u64;
 
+/// By sender, and the number it gave the transfer.
+type Nudges = HashMap<(DeviceId, [u8; 16]), Arc<tokio::sync::Notify>>;
+
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a check asked by hand waits for its answer.
 const ASK_GIVE_UP: Duration = Duration::from_secs(60);
@@ -649,7 +652,7 @@ struct Inner {
     receipts: tokio::sync::Notify,
     /// Receives with data on its way in, each with a nudge that its sender is back on another
     /// connection (see [`transfer::receive_files`]).
-    replaced: Mutex<HashMap<(DeviceId, [u8; 16]), Arc<tokio::sync::Notify>>>,
+    replaced: Mutex<Nudges>,
     pending: AtomicUsize,
     next: AtomicU64,
     pool: Arc<Pool>,
@@ -1461,7 +1464,7 @@ impl Engine {
             let found = async {
                 let mut c = connect_unlisted(&inner, &Target::Address(address.clone())).await?;
                 let _ = c.out.w.shutdown_ok().await;
-                Ok::<_, String>((c.peer, c.addr))
+                Ok::<_, String>((c.peer, c.name, c.addr))
             }
             .await;
             // Cancelled, or another started: a device found here isn't added after all. Only the
@@ -1470,9 +1473,9 @@ impl Engine {
             if *current != turn {
                 return;
             }
-            let result = found.map(|(peer, reach)| {
+            let result = found.map(|(peer, name, reach)| {
                 reached(&inner, &peer, reach);
-                list_manual(&inner, &peer, reach);
+                list_manual(&inner, &peer, name, reach);
                 peer.id
             });
             inner.sink.event(Event::Probed { address, result });
@@ -2122,7 +2125,7 @@ async fn connect(inner: &Arc<Inner>, to: &Target) -> Result<Conn, String> {
     let c = connect_unlisted(inner, to).await?;
     reached(inner, &c.peer, c.addr);
     if matches!(to, Target::Address(_)) {
-        list_manual(inner, &c.peer, c.addr);
+        list_manual(inner, &c.peer, c.name.clone(), c.addr);
     }
     Ok(c)
 }
@@ -2136,9 +2139,10 @@ fn reached(inner: &Inner, peer: &Peer, addr: SocketAddr) {
     }
 }
 
-/// Lists a device reached by its address, and starts checking it's still there.
-fn list_manual(inner: &Inner, peer: &Peer, reach: SocketAddr) {
-    inner.manual.lock().unwrap().insert(peer.id, Seen { id: peer.id, name: peer.name.clone(), kind: peer.kind, addrs: vec![reach] });
+/// Lists a device reached by its address, and starts checking it's still there. `name` is the one
+/// it gave, as for a device that was discovered.
+fn list_manual(inner: &Inner, peer: &Peer, name: String, reach: SocketAddr) {
+    inner.manual.lock().unwrap().insert(peer.id, Seen { id: peer.id, name, kind: peer.kind, addrs: vec![reach] });
     inner.manual_check.notify_one();
     inner.sink.event(Event::DevicesChanged);
 }
@@ -2231,7 +2235,7 @@ async fn line_dead(tcp: Line) {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let () = tcp;
+        let _ = tcp;
         std::future::pending::<()>().await;
     }
 }
@@ -2240,7 +2244,8 @@ async fn line_dead(tcp: Line) {
 #[cfg(target_os = "linux")]
 type Line = std::os::fd::RawFd;
 #[cfg(not(target_os = "linux"))]
-type Line = ();
+#[derive(Clone, Copy)]
+struct Line;
 
 /// Shuts a connection both ways at once: whatever waits to read or write on it fails.
 #[cfg(target_os = "linux")]
@@ -2252,7 +2257,10 @@ fn line(tcp: &TcpStream) -> Line {
     #[cfg(target_os = "linux")]
     return std::os::fd::AsRawFd::as_raw_fd(tcp);
     #[cfg(not(target_os = "linux"))]
-    let _ = tcp;
+    {
+        let _ = tcp;
+        Line
+    }
 }
 
 /// [`connect`], changing nothing about the device it reaches: adding one by address does that only
@@ -2742,7 +2750,7 @@ fn conclude(inner: &Inner, mut i: TransferInfo, state: TransferState, stats: Opt
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_task(inner: Arc<Inner>, id: TransferId, to: Target, paths: Vec<PathBuf>, claim: Option<Secret>, number: [u8; 16], check: Option<Check>, from: Origin, mut cancel: watch::Receiver<bool>) {
+async fn send_task(inner: Arc<Inner>, id: TransferId, mut to: Target, paths: Vec<PathBuf>, claim: Option<Secret>, number: [u8; 16], check: Option<Check>, from: Origin, mut cancel: watch::Receiver<bool>) {
     // Known from History if not from the network, so even one that can't be reached has a
     // line in History.
     let known_peer = match &to {
@@ -2895,6 +2903,14 @@ async fn send_task(inner: Arc<Inner>, id: TransferId, to: Target, paths: Vec<Pat
         // from then on), a dead line is worth riding out: Wi-Fi roaming, a router restarting,
         // the other laptop waking up.
         let started = retries > 0 || stats.is_some();
+        // Whoever accepted at a typed address is who the rest goes to, not whoever has that address
+        // next: the person checked who it was once.
+        if stats.is_some()
+            && matches!(to, Target::Address(_))
+            && let Some(p) = &i.peer
+        {
+            to = Target::Device(p.id);
+        }
         if !started || retries >= RECONNECT_DELAYS.len() || inner.closing.load(Ordering::Relaxed) {
             if all_sent {
                 // Asked by hand, and the other device never reached to ask: why is said, so the

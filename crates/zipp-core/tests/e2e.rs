@@ -521,12 +521,12 @@ fn an_interrupted_transfer_carries_on_where_it_stopped() {
 /// A relay between two engines that cuts its first connection once `cut_after` bytes have gone
 /// through it, as Wi-Fi dropping out would, and passes later connections untouched.
 fn flaky_relay(to: u16, cut_after: u64) -> u16 {
-    relay_that_drops(to, cut_after, true)
+    relay_that_drops(to, to, cut_after, true)
 }
 
-/// The same; `both`: whether the receiving end is told too, or just hears nothing more, as when
+/// The same, with later connections going to `then`; `both`: whether the receiving end is told too, or just hears nothing more, as when
 /// the sender walks out of range.
-fn relay_that_drops(to: u16, cut_after: u64, both: bool) -> u16 {
+fn relay_that_drops(to: u16, then: u16, cut_after: u64, both: bool) -> u16 {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener, TcpStream};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -535,7 +535,7 @@ fn relay_that_drops(to: u16, cut_after: u64, both: bool) -> u16 {
         let mut left_open = Vec::new();
         for (k, client) in listener.incoming().enumerate() {
             let Ok(client) = client else { return };
-            let Ok(server) = TcpStream::connect(("127.0.0.1", to)) else { return };
+            let Ok(server) = TcpStream::connect(("127.0.0.1", if k == 0 { to } else { then })) else { return };
             let limit = if k == 0 { cut_after } else { u64::MAX };
             if k == 0 && !both {
                 left_open.push(server.try_clone().unwrap());
@@ -600,6 +600,31 @@ fn a_dropped_connection_reconnects_and_carries_on_by_itself() {
     assert_eq!(kept_records(&b), 0);
 }
 
+/// A typed address is whoever answers there, but once somebody accepted, the rest is for them: not
+/// for another device that has the address when the line comes back.
+#[test]
+fn the_rest_goes_only_to_whoever_accepted() {
+    let (a, b, c) = (node("rest-a"), node("rest-b"), node("rest-c"));
+    let src = a.root.join("film.bin");
+    write_pattern(&src, 64 << 20, 9);
+    let relay = relay_that_drops(b.engine.port(), c.engine.port(), 16 << 20, true);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{relay}")), vec![src]);
+    let r = b.wait_incoming();
+    b.engine.respond(r.id, true);
+    // The line drops, and so does the first try at coming back: it found somebody else.
+    for _ in 0..2 {
+        let peer = a.wait("reconnecting", |e| match e {
+            Event::Transfer(i) if i.id == id && i.state.is_final() => panic!("ended: {i:?}"),
+            Event::Transfer(i) if i.id == id && i.state == TransferState::Reconnecting => i.peer.clone(),
+            _ => None,
+        });
+        assert_eq!(peer.id, b.identity.id);
+    }
+    a.engine.cancel(id);
+    a.wait_final(id);
+    assert!(!c.events.try_iter().any(|e| matches!(e, Event::Incoming(_))), "the other device was asked");
+}
+
 /// The sender knows the line dropped and is back in two seconds; the receiver's old connection
 /// just went quiet. It lets go of what it has at once, rather than when it's found dead.
 #[test]
@@ -608,7 +633,7 @@ fn a_connection_gone_quiet_makes_way_for_the_sender_coming_back() {
     let b = node("quiet-b");
     let src = a.root.join("film.bin");
     write_pattern(&src, 64 << 20, 9);
-    let relay = relay_that_drops(b.engine.port(), 16 << 20, false);
+    let relay = relay_that_drops(b.engine.port(), b.engine.port(), 16 << 20, false);
     let id = a.engine.send(Target::Address(format!("127.0.0.1:{relay}")), vec![src.clone()]);
     let r = b.wait_incoming();
     b.engine.respond(r.id, true);
@@ -981,12 +1006,12 @@ fn somebody_in_the_middle_gets_two_different_codes() {
     });
     assert_ne!(there.code, Some(here));
     // Nor can they write the other side's code where it would be read.
-    assert_eq!(there.peer.name, "Bob's PC ###9 1307");
+    assert_eq!(there.peer.name, "Bob's PC #### #307");
     b.engine.respond(there.id, false);
     sit.join().unwrap();
     let end = a.wait_final(id);
     assert!(matches!(end.state, TransferState::Declined(_)));
-    assert_eq!(end.peer.unwrap().name, "Bob's PC ###9 1307");
+    assert_eq!(end.peer.unwrap().name, "Bob's PC #### #307");
 }
 
 #[test]

@@ -21,6 +21,11 @@ pub fn only_system_dlls() {
     }
 }
 
+// The Visual C++ runtime is built in, because a PC may not have it. Release builds check it too:
+// a RUSTFLAGS of the shell's own would quietly replace what .cargo/config.toml says.
+#[cfg(target_env = "msvc")]
+const _: () = assert!(cfg!(target_feature = "crt-static"), ".cargo/config.toml wasn't used");
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,13 +68,6 @@ mod tests {
         };
         assert!(!names(1, 20, 12).contains(&"advapi32.dll".to_owned()));
         assert!(names(13, 32, 4).contains(&"advapi32.dll".to_owned()));
-    }
-
-    /// Nor does it name the Visual C++ runtime, which a PC may not have.
-    #[test]
-    #[cfg(target_env = "msvc")]
-    fn the_c_runtime_is_built_in() {
-        const { assert!(cfg!(target_feature = "crt-static"), ".cargo/config.toml wasn't used") };
     }
 
     #[test]

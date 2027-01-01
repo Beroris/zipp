@@ -414,7 +414,7 @@ fn status(t: &TransferInfo) -> String {
         TransferState::Waiting if sent => match &t.code {
             Some(code) => format!("Code {code} · waiting for {peer}"),
             None if t.no_code => format!("Ignore any code it shows · update Zipp on {peer}"),
-            None if t.link.is_none() => format!("No code yet · waiting for {peer}"),
+            None if t.link.is_none() => "No code yet · waiting for an answer".into(),
             None => format!("Waiting for {peer}"),
         },
         TransferState::Waiting => "Waiting for you".into(),

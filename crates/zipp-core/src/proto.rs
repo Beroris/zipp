@@ -527,13 +527,16 @@ pub fn clean_device_name(raw: &str) -> String {
 }
 
 /// The name of a device that isn't this person's own, as it's shown: with more than five digits in
-/// it, in any script, each becomes "#". Somebody in the middle picks their own name, and could put
+/// it, in any script, all but the last five become "#". Somebody in the middle picks their own name, and could put
 /// the code the other person sees in it, for this one to read where the code should be.
 pub fn name_without_a_code(name: &str) -> String {
-    if name.chars().filter(|c| c.is_numeric()).count() <= 5 {
-        return name.to_owned();
-    }
-    name.chars().map(|c| if c.is_numeric() { '#' } else { c }).collect()
+    let mut hide = name.chars().filter(|c| c.is_numeric()).count().saturating_sub(5);
+    let hidden = |c: char| {
+        let now = hide > 0 && c.is_numeric();
+        hide -= usize::from(now);
+        if now { '#' } else { c }
+    };
+    name.chars().map(hidden).collect()
 }
 
 /// Like [`clean_device_name`], but None when nothing visible is left.
@@ -668,9 +671,9 @@ mod tests {
         for fine in ["Alex's iPhone 15 Pro", "DESKTOP-4F7K2A9", "Bob"] {
             assert_eq!(name_without_a_code(fine), fine);
         }
-        assert_eq!(name_without_a_code("Bob's PC · Code 4829 1307"), "Bob's PC · Code #### ####");
-        assert_eq!(name_without_a_code("Bob 482 913"), "Bob ### ###");
-        assert_eq!(name_without_a_code("Bob ٤٨٢٩①③⓪⑦"), "Bob ########");
+        assert_eq!(name_without_a_code("Bob's PC · Code 4829 1307"), "Bob's PC · Code ###9 1307");
+        assert_eq!(name_without_a_code("Bob 482 913"), "Bob #82 913");
+        assert_eq!(name_without_a_code("Bob ٤٨٢٩①③⓪⑦"), "Bob ###٩①③⓪⑦");
     }
 
     #[test]

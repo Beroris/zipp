@@ -125,6 +125,9 @@ pub struct Peer {
 pub struct Device {
     pub id: DeviceId,
     pub name: String,
+    /// The name just as it gave it, to find it by: never to show (see
+    /// [`proto::name_without_a_code`]).
+    pub given: String,
     pub kind: DeviceKind,
     pub addrs: Vec<SocketAddr>,
     /// Seen on the network now (or reached by address this session).
@@ -1097,6 +1100,7 @@ impl Engine {
             let d = map.entry(s.id).or_insert_with(|| Device {
                 id: s.id,
                 name: t.map(|t| t.name.clone()).unwrap_or_else(|| proto::name_without_a_code(&s.name)),
+                given: t.map_or(&s.name, |t| &t.name).clone(),
                 kind: s.kind,
                 addrs: Vec::new(),
                 online,
@@ -1117,7 +1121,7 @@ impl Engine {
             add(s, !away.contains(&s.id));
         }
         for t in &trust.devices {
-            map.entry(t.id).or_insert_with(|| Device { id: t.id, name: t.name.clone(), kind: t.kind, addrs: t.last_addr.into_iter().collect(), online: false, trusted: true });
+            map.entry(t.id).or_insert_with(|| Device { id: t.id, name: t.name.clone(), given: t.name.clone(), kind: t.kind, addrs: t.last_addr.into_iter().collect(), online: false, trusted: true });
         }
         let mut v: Vec<Device> = map.into_values().collect();
         v.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then(a.id.cmp(&b.id)));

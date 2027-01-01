@@ -168,7 +168,7 @@ fn look_around(ctx: &mut Ctx, wait: Duration, done: impl Fn(&[Device]) -> bool) 
 }
 
 fn matches(d: &Device, what: &str) -> bool {
-    d.name.eq_ignore_ascii_case(what) || d.id.short().eq_ignore_ascii_case(what) || d.id.to_text().eq_ignore_ascii_case(what)
+    d.name.eq_ignore_ascii_case(what) || d.given.eq_ignore_ascii_case(what) || d.id.short().eq_ignore_ascii_case(what) || d.id.to_text().eq_ignore_ascii_case(what)
 }
 
 fn device_line(d: &Device) -> String {
@@ -419,14 +419,16 @@ impl Progress {
             // Again when the code comes, which is once the person over there is asked.
             TransferState::Waiting if sending && (changed || t.code.is_some() != self.coded) => {
                 self.coded = t.code.is_some();
-                let code = match &t.code {
-                    Some(c) => format!("Code: {c}. "),
-                    None if t.no_code => format!("Zipp on {peer} is an older version: ignore any code it shows, and update it before adding this device there. "),
-                    None if t.link.is_none() => "No code yet. ".to_owned(),
-                    None => String::new(),
+                let waiting = format!("Waiting for {peer} to accept.");
+                let line = match &t.code {
+                    Some(c) => format!("Code: {c}. {waiting}"),
+                    None if t.no_code => format!("Zipp on {peer} is an older version: ignore any code it shows, and update it before adding this device there. {waiting}"),
+                    // Without the other device's name, which could pass for one.
+                    None if t.link.is_none() => "No code yet. Waiting for an answer.".to_owned(),
+                    None => waiting,
                 };
                 let since = self.pending.take().map_or_else(Instant::now, |(at, _)| at);
-                self.pending = Some((since, format!("{code}Waiting for {peer} to accept.")));
+                self.pending = Some((since, line));
             }
             TransferState::Reconnecting if changed => self.line(ctx, "The connection dropped. Reconnecting…".into()),
             TransferState::Transferring => {

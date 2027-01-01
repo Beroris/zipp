@@ -160,7 +160,7 @@ hole punching is easier over UDP.
   to, which may be the machine in the middle, so the new code has eight digits and the old one six,
   and the request says to check all eight. A Zipp code adds an old device safely. Devices already
   marked stay marked.
-- A stranger's name with more than five digits is shown with "#" for each: otherwise the machine in
+- In a stranger's name, all but the last five digits are shown as "#": otherwise the machine in
   the middle could call itself "Bob's PC · Code 4829 1307" and be believed. For the same reason the
   sender says "No code yet" until there is one, and a stranger's own words aren't shown when a
   transfer fails, only what kind of failure it was. Versions up to 1.1

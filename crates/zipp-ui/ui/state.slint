@@ -419,6 +419,9 @@ export global App {
     callback settings-changed();
     callback copy-id();
     callback copy-address();
+    // What reporting a problem fills in on GitHub's form.
+    in property <string> report-note;
+    callback report-problem();
     // Zipp codes. Opening shows a fresh code on that tab; closing takes codes off show and stops
     // sharing.
     callback open-code(int);

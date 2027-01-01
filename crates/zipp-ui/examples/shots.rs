@@ -144,6 +144,7 @@ fn fill(win: &MainWindow) {
     app.set_set_close_to_tray(true);
     app.set_set_notifications(true);
     app.set_version(s("1.0.0"));
+    app.set_report_note(zipp_core::report::hint("1.0.0", "Windows 11 (build 26200)").into());
 }
 
 fn render(win: &Rc<MinimalSoftwareWindow>, size: PhysicalSize, out: &Path) {

@@ -294,6 +294,15 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
+            Group {
+                title: "About";
+                SettingRow {
+                    title: "Report a problem";
+                    description: App.report-note;
+                    Button { text: "Open GitHub"; clicked => { App.report-problem(); } }
+                }
+            }
+
             Text {
                 text: "Zipp " + App.version;
                 color: Theme.tertiary;

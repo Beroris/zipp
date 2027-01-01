@@ -15,6 +15,7 @@
 //! - [`share`]: sharing files as a link a browser can open.
 //! - [`discovery`]: DNS-SD over mDNS, so phones (Bonjour, Android NSD) can join later.
 //! - [`store`]: settings, trusted devices and history on disk.
+//! - [`report`]: the address of the form on GitHub that reports a problem.
 //! - [`engine`]: ties it all together and reports [`engine::Event`]s.
 
 pub mod base32;
@@ -26,6 +27,7 @@ pub mod identity;
 pub mod manifest;
 pub mod names;
 pub mod proto;
+pub mod report;
 pub mod resume;
 pub mod share;
 pub mod store;

@@ -71,6 +71,11 @@ pub fn fill(dst: &mut [u16], s: &str) {
 
 // ---- Registry --------------------------------------------------------------------------------
 
+/// Windows' build number, such as 26200.
+pub fn os_build() -> Option<u32> {
+    RegKey::open(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ)?.string("CurrentBuildNumber")?.parse().ok()
+}
+
 pub struct RegKey(pub HKEY);
 
 impl Drop for RegKey {
@@ -206,6 +211,11 @@ pub fn device_kind() -> zipp_core::proto::DeviceKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_says_which_build_it_is() {
+        assert!(os_build().is_some_and(|build| build >= 10240));
+    }
 
     #[test]
     fn wide_round_trip() {

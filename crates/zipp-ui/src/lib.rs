@@ -199,6 +199,9 @@ pub trait Shell {
     /// Opens a web page in the default browser. Only ever given an http or https address that
     /// passed [`zipp_core::proto::clean_link`].
     fn open_url(&self, url: &str);
+    /// The system and its version alone, such as "Windows 11 (build 26200)", for the form that
+    /// reports a problem.
+    fn system_name(&self) -> String;
     fn set_launch_at_login(&self, on: bool) -> Result<(), String>;
     /// A Unix time as the user's locale writes it: "14:32", "Yesterday 09:10", "3 Nov".
     fn format_time(&self, unix: i64) -> String;
@@ -939,6 +942,7 @@ impl Controller {
         let devices = Rc::new(VecModel::<DeviceRow>::default());
         app.set_devices(ModelRc::from(devices.clone()));
         app.set_version(env!("CARGO_PKG_VERSION").into());
+        app.set_report_note(zipp_core::report::hint(env!("CARGO_PKG_VERSION"), &self.shell.system_name()).into());
         app.set_page(self.st.borrow().page);
         app.set_can_scan(self.shell.can_scan());
         self.hook_codes(&app);
@@ -1320,6 +1324,10 @@ impl Controller {
         on!(on_copy_id, |c| {
             c.copy(&c.engine.id().to_text(), "Device ID copied");
         });
+        on!(on_report_problem, |c| {
+            c.shell.open_url(&zipp_core::report::form_url(env!("CARGO_PKG_VERSION"), &c.shell.system_name()));
+        });
+
         on!(on_copy_address, |c| {
             if let Some(a) = c.engine.local_address() {
                 c.copy(&a, "Address copied");

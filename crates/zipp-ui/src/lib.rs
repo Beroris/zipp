@@ -2400,6 +2400,8 @@ impl Controller {
             (TransferState::Reconnecting, _) => "Reconnecting…".to_owned(),
             // The code the person over there checks, before marking this device as theirs.
             (TransferState::Waiting, Some(code)) => format!("Code {code} · waiting for an answer"),
+            (TransferState::Waiting, None) if t.no_code => "Ignore any code it shows · update Zipp there".to_owned(),
+            (TransferState::Waiting, None) if t.link.is_none() => "No code yet · waiting for an answer".to_owned(),
             (TransferState::Waiting, None) => "Waiting for it to be accepted".to_owned(),
             _ => "Connecting…".to_owned(),
         };
@@ -2632,7 +2634,9 @@ impl Controller {
                 };
                 let size = if r.items.is_empty() { String::new() } else { format!(" · {}", zipp_core::engine::human_bytes(r.bytes)) };
                 let title = if r.items.len() == 1 { r.items[0].name.clone() } else { what.clone() };
-                let digits: String = r.code.chars().filter(|c| !c.is_whitespace()).collect();
+                // None from a Zipp too old to make one: the sheet says so instead.
+                let code = r.code.clone().unwrap_or_default();
+                let digits: String = code.chars().filter(|c| !c.is_whitespace()).collect();
                 let (code_a, code_b) = digits.split_at(digits.len() / 2);
                 RequestRow {
                     id: r.id as i32,
@@ -2648,13 +2652,19 @@ impl Controller {
                     .into(),
                     items: ModelRc::new(VecModel::from(items)),
                     more: more as i32,
-                    code: r.code.clone().into(),
+                    code: code.into(),
                     code_a: code_a.into(),
                     code_b: code_b.into(),
                 }
             })
             .collect();
         self.with_win(|w| w.global::<App>().set_requests(ModelRc::new(VecModel::from(rows))));
+        // The first is the one being asked about, in the window or on its card: its sender shows
+        // the code from now on.
+        let front = self.st.borrow().requests.first().map(|r| r.id);
+        if let Some(id) = front {
+            self.engine.asking(id);
+        }
     }
 
     /// Letters typed on a History line: the keyboard goes to the next line whose name starts

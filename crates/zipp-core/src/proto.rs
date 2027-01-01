@@ -3,14 +3,19 @@
 //! ```text
 //! sender (TLS client)                     receiver (TLS server)
 //!   Hello                  ───────────▶
-//!                          ◀───────────   Hello
+//!                          ◀───────────   Hello, Seal
+//!   Nonce                  ───────────▶
 //!   Offer                  ───────────▶   (user approves, or one of their own devices is accepted)
+//!                          ◀───────────   Reveal (only if the user is asked, once they are)
 //!                          ◀───────────   Accept | Decline
 //!   FileStart, Data…, FileEnd  (per file, in entry order)
 //!                          ◀───────────   Progress (bytes safely written, a few times a second)
 //!   Done                   ───────────▶   (receiver verifies, renames into place)
 //!                          ◀───────────   Complete
 //! ```
+//! `Seal`, `Nonce` and `Reveal` make the code people compare ([`crate::pairing`]). Under the older
+//! protocol name ([`crate::ALPN_OLD`]) there are none.
+//!
 //! Either side may send `Cancel` or `Abort` at any time and then close the connection.
 
 use crate::wire::{Dec, Enc, WireError};
@@ -34,6 +39,9 @@ pub mod kind {
     pub const CLAIM: u8 = 16;
     pub const LINK: u8 = 17;
     pub const CHECK: u8 = 18;
+    pub const SEAL: u8 = 19;
+    pub const NONCE: u8 = 20;
+    pub const REVEAL: u8 = 21;
 }
 
 /// Longest web address a device may send to be opened.
@@ -327,6 +335,10 @@ pub enum Msg {
     Link {
         url: String,
     },
+    /// The three steps of the code people compare: see [`crate::pairing`].
+    Seal([u8; 32]),
+    Nonce([u8; 32]),
+    Reveal([u8; 32]),
 }
 
 impl Msg {
@@ -349,6 +361,9 @@ impl Msg {
             Msg::PairDecline => kind::PAIR_DECLINE,
             Msg::Claim { .. } => kind::CLAIM,
             Msg::Link { .. } => kind::LINK,
+            Msg::Seal(_) => kind::SEAL,
+            Msg::Nonce(_) => kind::NONCE,
+            Msg::Reveal(_) => kind::REVEAL,
         }
     }
 
@@ -404,6 +419,9 @@ impl Msg {
             }
             Msg::Link { url } => {
                 e.str(truncate_utf8(url, MAX_LINK));
+            }
+            Msg::Seal(n) | Msg::Nonce(n) | Msg::Reveal(n) => {
+                e.raw(n);
             }
             Msg::Done | Msg::Complete | Msg::Cancel | Msg::PairRequest | Msg::PairAccept | Msg::PairDecline => {}
         }
@@ -481,6 +499,9 @@ impl Msg {
             kind::PAIR_DECLINE => Msg::PairDecline,
             kind::CLAIM => Msg::Claim { purpose: d.u8()?, secret: d.bytes(64)?.to_vec() },
             kind::LINK => Msg::Link { url: clean_link(d.str(MAX_LINK)?).ok_or(WireError::BadValue("link"))? },
+            kind::SEAL => Msg::Seal(d.array::<32>()?),
+            kind::NONCE => Msg::Nonce(d.array::<32>()?),
+            kind::REVEAL => Msg::Reveal(d.array::<32>()?),
             other => return Err(WireError::UnknownType(other)),
         };
         d.finish()?;
@@ -503,6 +524,16 @@ fn truncate_utf8(s: &str, max: usize) -> &str {
 /// make "Alice<U+202E>fdp.exe" read differently), trimmed, at most 64 characters.
 pub fn clean_device_name(raw: &str) -> String {
     clean_device_name_opt(raw).unwrap_or_else(|| "Unnamed device".to_owned())
+}
+
+/// The name of a device that isn't this person's own, as it's shown: with more than five digits in
+/// it, in any script, each becomes "#". Somebody in the middle picks their own name, and could put
+/// the code the other person sees in it, for this one to read where the code should be.
+pub fn name_without_a_code(name: &str) -> String {
+    if name.chars().filter(|c| c.is_numeric()).count() <= 5 {
+        return name.to_owned();
+    }
+    name.chars().map(|c| if c.is_numeric() { '#' } else { c }).collect()
 }
 
 /// Like [`clean_device_name`], but None when nothing visible is left.
@@ -587,6 +618,9 @@ mod tests {
         round_trip(Msg::Abort { reason: AbortReason::DiskFull, detail: "no space".into() });
         round_trip(Msg::Progress { bytes: 12345 });
         round_trip(Msg::Claim { purpose: 2, secret: vec![5; 10] });
+        round_trip(Msg::Seal([1; 32]));
+        round_trip(Msg::Nonce([2; 32]));
+        round_trip(Msg::Reveal([3; 32]));
         for m in [Msg::Done, Msg::Complete, Msg::Cancel, Msg::PairRequest, Msg::PairAccept, Msg::PairDecline] {
             round_trip(m);
         }
@@ -614,7 +648,7 @@ mod tests {
     fn random_bytes_never_panic() {
         // A small deterministic fuzz: every type, many lengths, pseudo-random content.
         let mut x: u64 = 0x9e3779b97f4a7c15;
-        for kind in 0..=20u8 {
+        for kind in 0..=23u8 {
             for len in 0..200usize {
                 let bytes: Vec<u8> = (0..len)
                     .map(|_| {
@@ -627,6 +661,16 @@ mod tests {
                 let _ = Msg::decode(kind, &bytes);
             }
         }
+    }
+
+    #[test]
+    fn a_strangers_name_cant_hold_a_code() {
+        for fine in ["Alex's iPhone 15 Pro", "DESKTOP-4F7K2A9", "Bob"] {
+            assert_eq!(name_without_a_code(fine), fine);
+        }
+        assert_eq!(name_without_a_code("Bob's PC · Code 4829 1307"), "Bob's PC · Code #### ####");
+        assert_eq!(name_without_a_code("Bob 482 913"), "Bob ### ###");
+        assert_eq!(name_without_a_code("Bob ٤٨٢٩①③⓪⑦"), "Bob ########");
     }
 
     #[test]

@@ -126,8 +126,8 @@ struct Request: Codable, Identifiable, Equatable {
     let size: String
     let names: [String]
     let resumes: Bool
-    /// The six digits both devices show.
-    let code: String
+    /// The eight digits both devices show. None when the sender's Zipp is too old to make them.
+    let code: String?
 }
 
 struct Past: Codable, Equatable {

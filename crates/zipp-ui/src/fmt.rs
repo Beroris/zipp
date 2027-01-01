@@ -186,6 +186,10 @@ pub fn status(t: &TransferInfo) -> String {
             // before marking this device as its owner's.
             Direction::Sent => match &t.code {
                 Some(code) => format!("Code {code} · waiting for {peer}"),
+                // It may show a code of its own, which proves nothing.
+                None if t.no_code => format!("Ignore any code it shows · update Zipp on {peer}"),
+                // Said first, so nothing in the other device's name passes for one.
+                None if t.link.is_none() => format!("No code yet · waiting for {peer}"),
                 None => format!("Waiting for {peer} to accept"),
             },
             Direction::Received => "Waiting for you to accept".to_owned(),

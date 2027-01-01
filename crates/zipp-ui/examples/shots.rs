@@ -425,9 +425,9 @@ fn main() {
             detail: s("wants to send you a file · 2.0 GB"),
             items: model(vec![RequestLine { name: s("Holiday.mov"), folder: false, detail: s("2.0 GB") }]),
             more: 0,
-            code: s("482 913"),
-            code_a: s("482"),
-            code_b: s("913"),
+            code: s("4829 1307"),
+            code_a: s("4829"),
+            code_b: s("1307"),
         }]));
         render(&window, size, &dir.join(format!("request-over-menu-{tag}@{scale}x.png")));
         app.set_requests(model(vec![]));
@@ -485,9 +485,9 @@ fn main() {
             RequestLine { name: s("Budget.xlsx"), folder: false, detail: s("48 KB") },
         ]),
         more: 0,
-        code: s("482 913"),
-        code_a: s("482"),
-        code_b: s("913"),
+        code: s("4829 1307"),
+        code_a: s("4829"),
+        code_b: s("1307"),
     }]));
     render(&window, size, &dir.join(format!("request-{tag}@{scale}x.png")));
     // Tab round the sheet: four presses go switch, Decline, Accept, then back to the switch;
@@ -511,6 +511,14 @@ fn main() {
     key(slint::platform::Key::Tab, true);
     render(&window, size, &dir.join(format!("request-backtab-{tag}@{scale}x.png")));
     render(&window, PhysicalSize::new((640.0 * scale) as u32, (460.0 * scale) as u32), &dir.join(format!("request-narrow-{tag}@{scale}x.png")));
+    // From a Zipp too old to make a code: no code and no "Add to my devices", at both sizes.
+    let coded = app.get_requests();
+    let mut old = coded.row_data(0).expect("a request");
+    (old.code, old.code_a, old.code_b) = (s(""), s(""), s(""));
+    app.set_requests(model(vec![old]));
+    render(&window, size, &dir.join(format!("request-old-{tag}@{scale}x.png")));
+    render(&window, PhysicalSize::new((640.0 * scale) as u32, (460.0 * scale) as u32), &dir.join(format!("request-old-narrow-{tag}@{scale}x.png")));
+    app.set_requests(coded);
     // The arrow keys scroll the list from wherever the focus is: with more than fit, two rows
     // down moves it on two names.
     let three = app.get_requests();

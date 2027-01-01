@@ -739,13 +739,15 @@ fn a_sender_marked_as_mine_sends_without_asking() {
     // The first time, B asks, and both screens show the same code while it does.
     let id = a.engine.send(b.addr(), vec![src.clone()]);
     let r = b.wait_incoming();
+    b.engine.asking(r.id);
     let code = a.wait("the code while waiting", |e| match e {
         Event::Transfer(t) if t.id == id && t.state == TransferState::Waiting => t.code.clone(),
         _ => None,
     });
-    assert_eq!(r.code, code, "both screens show the same code");
-    assert_eq!(code.len(), 7);
+    assert_eq!(r.code.as_ref(), Some(&code), "both screens show the same code");
+    assert_eq!(code.len(), 9);
     assert!(!r.trusted);
+    b.engine.asking(r.id);
     b.engine.accept_as_mine(r.id);
     assert_eq!(a.wait_final(id).state, TransferState::Done);
     b.wait_any_final();
@@ -767,6 +769,150 @@ fn a_sender_marked_as_mine_sends_without_asking() {
     assert_eq!(a.wait_final(id).state, TransferState::Done);
     b.wait_any_final();
     assert!(b.engine.trusted().is_empty());
+}
+
+#[test]
+fn an_older_sender_gets_no_code_and_cant_be_marked_as_mine() {
+    let b = node("old-sender-b");
+    let port = b.engine.port();
+    let old = Identity::generate().unwrap();
+    let client = std::thread::spawn(move || raw::offer_as(port, &old, "x.txt", 1, None));
+    let r = b.wait_incoming();
+    assert_eq!(r.code, None, "its own code could be faked, so none is shown");
+    b.engine.asking(r.id);
+    b.engine.accept_as_mine(r.id);
+    let answer = client.join().unwrap();
+    assert!(matches!(answer, Some(Msg::Accept { .. })), "still accepted this once: {answer:?}");
+    b.wait_any_final();
+    assert!(b.engine.trusted().is_empty());
+}
+
+#[test]
+fn an_older_receiver_gets_files_but_no_code_is_shown() {
+    let a = node("old-receiver-a");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"hello").unwrap();
+    let old = raw::Server::start(zipp_core::ALPN_OLD);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{}", old.port)), vec![src]);
+    let got = std::thread::spawn(move || old.take_one_file());
+    let i = a.wait("waiting", |e| match e {
+        Event::Transfer(t) if t.id == id && t.state == TransferState::Waiting => Some(t.clone()),
+        _ => None,
+    });
+    assert!(i.no_code, "so the window can say to update the other one");
+    let end = a.wait_final(id);
+    assert_eq!((end.state, end.code), (TransferState::Done, None));
+    assert_eq!(got.join().unwrap(), b"hello");
+}
+
+/// Both engines talk to someone in the middle, who does everything they can with each: whatever
+/// they tell either side is fixed before they know what the other's code will be.
+#[test]
+fn somebody_in_the_middle_gets_two_different_codes() {
+    let a = node("middle-a");
+    let b = node("middle-b");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"x").unwrap();
+    let middle = raw::Server::start(zipp_core::ALPN);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{}", middle.port)), vec![src]);
+    let to = b.engine.port();
+    let sit = std::thread::spawn(move || middle.pass_on(to));
+    let there = b.wait_incoming();
+    b.engine.asking(there.id);
+    let here = a.wait("the code while waiting", |e| match e {
+        Event::Transfer(t) if t.id == id && t.state == TransferState::Waiting => t.code.clone(),
+        _ => None,
+    });
+    assert_ne!(there.code, Some(here));
+    // Nor can they write the other side's code where it would be read.
+    assert_eq!(there.peer.name, "Bob's PC #### ####");
+    b.engine.respond(there.id, false);
+    sit.join().unwrap();
+    let end = a.wait_final(id);
+    assert!(matches!(end.state, TransferState::Declined(_)));
+    assert_eq!(end.peer.unwrap().name, "Bob's PC #### ####");
+}
+
+#[test]
+fn a_number_other_than_the_sealed_one_is_refused() {
+    let a = node("seal-a");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"x").unwrap();
+    let liar = raw::Server::start(zipp_core::ALPN);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{}", liar.port)), vec![src]);
+    let lie = std::thread::spawn(move || liar.reveal_another());
+    let end = a.wait("the end, with no code shown", |e| match e {
+        Event::Transfer(t) if t.id == id => {
+            assert_eq!(t.code, None);
+            t.state.is_final().then(|| t.clone())
+        }
+        _ => None,
+    });
+    assert!(matches!(&end.state, TransferState::Failed(why) if why.contains("didn't add up")), "{end:?}");
+    assert_eq!(lie.join().unwrap(), Some(Msg::Cancel), "and nothing was sent");
+}
+
+/// A sender learns what makes the code only when the person is being asked about it, not while it
+/// waits behind another; one that goes once it has the code keeps its place for a little while.
+/// So nobody gets to try thousands unseen.
+#[test]
+fn each_try_for_a_code_is_seen_and_there_are_few() {
+    let b = node("tries-b");
+    let port = b.engine.port();
+    for _ in 0..4 {
+        let mut mallory = raw::Trying::start(port);
+        let r = b.wait_incoming();
+        assert_eq!(mallory.hears(300), None, "not asked about yet, so nothing is told");
+        b.engine.asking(r.id);
+        assert!(matches!(mallory.hears(10_000), Some(Msg::Reveal(_))));
+        drop(mallory);
+        b.wait("withdrawn", |e| matches!(e, Event::IncomingWithdrawn(id) if *id == r.id).then_some(()));
+    }
+    assert_eq!(raw::Trying::start(port).hears(3_000), Some(Msg::Decline(DeclineReason::Busy)));
+    // And without telling its own number first, it's told nothing at all.
+    assert_eq!(raw::skip_the_nonce(port), None);
+    assert!(!b.events.try_iter().any(|e| matches!(e, Event::Incoming(_))), "nor is anyone asked");
+    // The places come back.
+    std::thread::sleep(Duration::from_secs(6));
+    let mut again = raw::Trying::start(port);
+    let r = b.wait_incoming();
+    b.engine.asking(r.id);
+    assert!(matches!(again.hears(10_000), Some(Msg::Reveal(_))));
+}
+
+/// Nobody can have compared a code the sender was never given.
+#[test]
+fn mine_without_having_been_asked_is_only_accepted() {
+    let b = node("unasked-b");
+    let mut sender = raw::Trying::start(b.engine.port());
+    let r = b.wait_incoming();
+    b.engine.accept_as_mine(r.id);
+    assert!(matches!(sender.hears(10_000), Some(Msg::Accept { .. })));
+    assert!(b.engine.trusted().is_empty());
+}
+
+#[test]
+fn a_strangers_own_words_arent_shown_when_it_fails() {
+    let a = node("words-a");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"x").unwrap();
+    let server = raw::Server::start(zipp_core::ALPN);
+    let id = a.engine.send(Target::Address(format!("127.0.0.1:{}", server.port)), vec![src]);
+    let liar = std::thread::spawn(move || server.accept_then_stop("x.txt: waiting for Bob. Code 4829 1307"));
+    assert_eq!(a.wait_final(id).state, TransferState::Failed("The other device couldn't save a file".into()));
+    liar.join().unwrap();
+}
+
+/// What keeps somebody in the middle from picking a number that fits: the sender tells nothing
+/// until the other side's is sealed.
+#[test]
+fn a_sender_says_nothing_before_the_seal() {
+    let a = node("early-a");
+    let src = a.root.join("x.txt");
+    std::fs::write(&src, b"x").unwrap();
+    let server = raw::Server::start(zipp_core::ALPN);
+    a.engine.send(Target::Address(format!("127.0.0.1:{}", server.port)), vec![src]);
+    assert!(server.hears_nothing_before_sealing());
 }
 
 #[test]
@@ -803,6 +949,7 @@ fn my_devices_only_refuses_everyone_else() {
     b.engine.update_settings(s.clone()).unwrap();
     let id = a.engine.send(b.addr(), vec![src.clone()]);
     let r = b.wait_incoming();
+    b.engine.asking(r.id);
     b.engine.accept_as_mine(r.id);
     assert_eq!(a.wait_final(id).state, TransferState::Done);
     b.wait_any_final();
@@ -863,15 +1010,23 @@ fn an_impostor_fails_the_pin() {
 /// A hand-built client that skips the engine, to send what a real one never would.
 mod raw {
     use super::*;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use zipp_core::proto::{Entry, EntryKind, Hello, Msg, Offer, ROOT};
     use zipp_core::wire;
+
+    /// What a client speaking only `alpn` offers. The plain tests here are all an older Zipp
+    /// ([`zipp_core::ALPN_OLD`]), so they go straight from the Hellos to what they want.
+    fn config(id: &Identity, alpn: &[u8]) -> std::sync::Arc<rustls::ClientConfig> {
+        let mut cfg = (*zipp_core::tls::client_config(id, None).unwrap()).clone();
+        cfg.alpn_protocols = vec![alpn.to_vec()];
+        std::sync::Arc::new(cfg)
+    }
 
     pub fn offer(port: u16, entries: Vec<Entry>) -> Option<Msg> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
             let id = Identity::generate().unwrap();
-            let cfg = zipp_core::tls::client_config(&id, None).unwrap();
+            let cfg = config(&id, zipp_core::ALPN_OLD);
             let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
             let mut buf = Vec::new();
@@ -898,14 +1053,14 @@ mod raw {
 
     type Tls = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 
-    async fn send(tls: &mut Tls, m: &Msg) {
+    async fn send(tls: &mut (impl tokio::io::AsyncWrite + Unpin), m: &Msg) {
         let mut buf = Vec::new();
         m.encode(&mut buf);
         wire::write_frame(tls, m.kind(), &buf).await.unwrap();
         tls.flush().await.unwrap();
     }
 
-    async fn recv(tls: &mut Tls) -> Option<Msg> {
+    async fn recv(tls: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<Msg> {
         let (kind, len) = tokio::time::timeout(Duration::from_secs(20), wire::read_header(tls)).await.ok()?.ok()?;
         let mut p = Vec::new();
         wire::read_payload(tls, len, &mut p).await.ok()?;
@@ -914,7 +1069,7 @@ mod raw {
 
     /// Connects as `id`, says hello and offers one file; returns the answer.
     async fn offered(port: u16, id: &Identity, name: &str, size: u64, modified: Option<i64>) -> (Tls, Option<Msg>) {
-        let cfg = zipp_core::tls::client_config(id, None).unwrap();
+        let cfg = config(id, zipp_core::ALPN_OLD);
         let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
         send(&mut tls, &Msg::Hello(Hello { version: zipp_core::PROTOCOL_VERSION, name: "Raw".into(), kind: DeviceKind::Laptop, port: 1 })).await;
@@ -946,7 +1101,7 @@ mod raw {
     /// The same, about one sent `age` seconds ago.
     pub fn check_aged(port: u16, id: &Identity, name: &str, size: u64, modified: Option<i64>, rest: bool, age: u64) -> Option<Msg> {
         run(async {
-            let cfg = zipp_core::tls::client_config(id, None).unwrap();
+            let cfg = config(id, zipp_core::ALPN_OLD);
             let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
             send(&mut tls, &Msg::Hello(Hello { version: zipp_core::PROTOCOL_VERSION, name: "Raw".into(), kind: DeviceKind::Laptop, port: 1 })).await;
@@ -973,6 +1128,177 @@ mod raw {
             drop(tcp);
         })
     }
+
+    /// Connects as a new device speaking the newest protocol, says hello and hears the seal.
+    async fn dial(port: u16) -> Tls {
+        let cfg = config(&Identity::generate().unwrap(), zipp_core::ALPN);
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut tls = tokio_rustls::TlsConnector::from(cfg).connect(zipp_core::tls::server_name(), tcp).await.unwrap();
+        send(&mut tls, &hello()).await;
+        assert!(matches!(recv(&mut tls).await, Some(Msg::Hello(_))));
+        assert!(matches!(recv(&mut tls).await, Some(Msg::Seal(_))));
+        tls
+    }
+
+    fn hello() -> Msg {
+        Msg::Hello(Hello { version: zipp_core::PROTOCOL_VERSION, name: "Bob's PC 4829 1307".into(), kind: DeviceKind::Laptop, port: 1 })
+    }
+
+    fn one_file() -> Msg {
+        Msg::Offer(Offer { transfer: [2; 16], entries: vec![Entry { parent: ROOT, name: "x.txt".into(), kind: EntryKind::File, size: 1, modified: None }] })
+    }
+
+    /// A new device that has told its number and offered one file, and is still there.
+    pub struct Trying(tokio::runtime::Runtime, Tls);
+
+    impl Trying {
+        pub fn start(port: u16) -> Trying {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let tls = rt.block_on(async {
+                let mut tls = dial(port).await;
+                send(&mut tls, &Msg::Nonce([9; 32])).await;
+                send(&mut tls, &one_file()).await;
+                tls
+            });
+            Trying(rt, tls)
+        }
+
+        /// What it's told within that many milliseconds, if anything.
+        pub fn hears(&mut self, ms: u64) -> Option<Msg> {
+            let Trying(rt, tls) = self;
+            rt.block_on(async { tokio::time::timeout(Duration::from_millis(ms), recv(tls)).await.ok().flatten() })
+        }
+    }
+
+    /// Offers without telling its number: what it's told within a moment.
+    pub fn skip_the_nonce(port: u16) -> Option<Msg> {
+        run(async {
+            let mut tls = dial(port).await;
+            send(&mut tls, &one_file()).await;
+            tokio::time::timeout(Duration::from_secs(2), recv(&mut tls)).await.ok().flatten()
+        })
+    }
+
+    /// A device that isn't the engine, for one connection.
+    pub struct Server {
+        pub port: u16,
+        id: DeviceId,
+        rt: tokio::runtime::Runtime,
+        listener: tokio::net::TcpListener,
+        cfg: std::sync::Arc<rustls::ServerConfig>,
+    }
+
+    impl Server {
+        pub fn start(alpn: &[u8]) -> Server {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0))).unwrap();
+            let identity = Identity::generate().unwrap();
+            let mut cfg = (*zipp_core::tls::server_config(&identity).unwrap()).clone();
+            cfg.alpn_protocols = vec![alpn.to_vec()];
+            Server { port: listener.local_addr().unwrap().port(), id: identity.id, rt, listener, cfg: std::sync::Arc::new(cfg) }
+        }
+
+        /// Up to the other side's hello, and this one's.
+        async fn greet(&self) -> ServerTls {
+            let (tcp, _) = self.listener.accept().await.unwrap();
+            let mut tls = tokio_rustls::TlsAcceptor::from(self.cfg.clone()).accept(tcp).await.unwrap();
+            assert!(matches!(recv(&mut tls).await, Some(Msg::Hello(_))));
+            send(&mut tls, &hello()).await;
+            tls
+        }
+
+        /// Accepts one file as version 1.1 does, and returns what was in it.
+        pub fn take_one_file(self) -> Vec<u8> {
+            self.rt.block_on(async {
+                let mut tls = self.greet().await;
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Offer(_))), "an older Zipp knows nothing that could come before it");
+                send(&mut tls, &Msg::Accept { resume: vec![] }).await;
+                let mut got = Vec::new();
+                loop {
+                    let (kind, len) = wire::read_header(&mut tls).await.unwrap();
+                    let mut p = Vec::new();
+                    wire::read_payload(&mut tls, len, &mut p).await.unwrap();
+                    match kind {
+                        zipp_core::proto::kind::DATA => got.extend(p),
+                        zipp_core::proto::kind::DONE => break,
+                        _ => {}
+                    }
+                }
+                send(&mut tls, &Msg::Complete).await;
+                let _ = tls.shutdown().await;
+                got
+            })
+        }
+
+        /// Stands between a sender and the receiver at `to`: as the receiver to one and the
+        /// sender to the other, with the same numbers on both sides where it has the choice.
+        pub fn pass_on(self, to: u16) {
+            self.rt.block_on(async {
+                let mut from = self.greet().await;
+                // Its seal is over its own session with the sender, and it can only repeat one
+                // number: the real receiver's isn't known yet.
+                let seal = self.session(&from).seal(&[7; 32]);
+                send(&mut from, &Msg::Seal(seal)).await;
+                let Some(Msg::Nonce(theirs)) = recv(&mut from).await else { panic!("no nonce") };
+                let Some(offer @ Msg::Offer(_)) = recv(&mut from).await else { panic!("no offer") };
+                let mut on = dial(to).await;
+                send(&mut on, &Msg::Nonce(theirs)).await;
+                send(&mut on, &offer).await;
+                assert!(matches!(recv(&mut on).await, Some(Msg::Reveal(_))));
+                send(&mut from, &Msg::Reveal([7; 32])).await;
+                let answer = recv(&mut on).await.unwrap();
+                send(&mut from, &answer).await;
+                let _ = from.shutdown().await;
+            })
+        }
+
+        /// Accepts a file, then says it stopped, in those words.
+        pub fn accept_then_stop(self, detail: &str) {
+            self.rt.block_on(async {
+                let mut tls = self.greet().await;
+                let seal = self.session(&tls).seal(&[7; 32]);
+                send(&mut tls, &Msg::Seal(seal)).await;
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Nonce(_))));
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Offer(_))));
+                send(&mut tls, &Msg::Accept { resume: vec![] }).await;
+                send(&mut tls, &Msg::Abort { reason: zipp_core::proto::AbortReason::WriteFailed, detail: detail.into() }).await;
+                // Until the sender has read that and closes.
+                let mut rest = Vec::new();
+                let _ = tokio::time::timeout(Duration::from_secs(3), tls.read_to_end(&mut rest)).await;
+            })
+        }
+
+        /// Says hello, holds its seal back for a moment, then gives it: whether the sender waited.
+        pub fn hears_nothing_before_sealing(self) -> bool {
+            self.rt.block_on(async {
+                let mut tls = self.greet().await;
+                let quiet = tokio::time::timeout(Duration::from_millis(700), recv(&mut tls)).await.is_err();
+                let seal = self.session(&tls).seal(&[7; 32]);
+                send(&mut tls, &Msg::Seal(seal)).await;
+                quiet && matches!(recv(&mut tls).await, Some(Msg::Nonce(_)))
+            })
+        }
+
+        /// Seals one number and reveals another; returns what the sender says to that.
+        pub fn reveal_another(self) -> Option<Msg> {
+            self.rt.block_on(async {
+                let mut tls = self.greet().await;
+                let seal = self.session(&tls).seal(&[7; 32]);
+                send(&mut tls, &Msg::Seal(seal)).await;
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Nonce(_))));
+                assert!(matches!(recv(&mut tls).await, Some(Msg::Offer(_))));
+                send(&mut tls, &Msg::Reveal([8; 32])).await;
+                recv(&mut tls).await
+            })
+        }
+
+        fn session(&self, tls: &ServerTls) -> zipp_core::pairing::Session {
+            let conn = tls.get_ref().1;
+            zipp_core::pairing::Session { channel: zipp_core::tls::channel(&**conn).unwrap(), sender: zipp_core::tls::peer_id(conn).unwrap(), receiver: self.id }
+        }
+    }
+
+    type ServerTls = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
 
     fn run<T>(f: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
@@ -1447,6 +1773,7 @@ fn a_link_opens_only_from_your_own_device() {
     std::fs::write(&src, b"x").unwrap();
     let fid = a.engine.send(b.addr(), vec![src]);
     let r = b.wait_incoming();
+    b.engine.asking(r.id);
     b.engine.accept_as_mine(r.id);
     assert_eq!(a.wait_final(fid).state, TransferState::Done);
     b.wait_any_final();

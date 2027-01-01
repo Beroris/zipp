@@ -98,7 +98,8 @@ export struct RequestRow {
     // more there are past those listed.
     items: [RequestLine],
     more: int,
-    // "482 913": the sender shows the same while it waits. Also in halves, to show apart.
+    // "4829 1307": the sender shows the same while it waits. Also in halves, to show apart. Empty
+    // when its Zipp is too old to make one: then it can't be added to this person's devices here.
     code: string,
     code-a: string,
     code-b: string,

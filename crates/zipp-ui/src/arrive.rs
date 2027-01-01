@@ -1539,6 +1539,7 @@ mod tests {
             stalled: false,
             unconfirmed: false,
             code: None,
+            no_code: false,
             link: None,
             fingerprint: String::new(),
             number: [0; 16],

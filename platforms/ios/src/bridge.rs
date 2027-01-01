@@ -218,6 +218,11 @@ impl Bridge {
                 e.respond(id()?, v["accept"].as_bool().unwrap_or(false));
                 done
             }
+            // The request is on screen now.
+            "asking" => {
+                e.asking(id()?);
+                done
+            }
             "accept_mine" => {
                 e.accept_as_mine(id()?);
                 done
@@ -408,6 +413,8 @@ fn status(t: &TransferInfo) -> String {
         TransferState::Connecting => "Connecting".into(),
         TransferState::Waiting if sent => match &t.code {
             Some(code) => format!("Code {code} · waiting for {peer}"),
+            None if t.no_code => format!("Ignore any code it shows · update Zipp on {peer}"),
+            None if t.link.is_none() => format!("No code yet · waiting for {peer}"),
             None => format!("Waiting for {peer}"),
         },
         TransferState::Waiting => "Waiting for you".into(),

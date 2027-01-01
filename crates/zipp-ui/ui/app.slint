@@ -44,7 +44,8 @@ component RequestSheet inherits Panel {
     property <length> row-height: Theme.touch ? 44px : 38px;
     property <length> title-size: Theme.touch ? 18px : 16px;
     // Short, the check code is one line, and "Add to my devices" says less (in one line, room allowing).
-    property <string> helper: short ? "If the codes match, it can send here without asking." : "Only if the codes match. " + r.peer + " will then send here without asking.";
+    property <bool> has-code: r.code != "";
+    property <string> helper: short ? "If all 8 digits match, it can send here without asking." : "Only if all 8 digits match. " + r.peer + " will then send here without asking.";
     // The band the answers sit in: from its top to the buttons and from them to the bottom.
     property <length> foot-pad: short ? 12px : 18px;
     // The first line names who's asking, so a heading over it says only how many more are waiting.
@@ -213,7 +214,7 @@ component RequestSheet inherits Panel {
                     // Marking it as yours is safe only if the two screens show the same code: that proves
                     // nothing sits in between.
                     // With no list between, the title's own room under it is gap enough.
-                    if !root.r.trusted: VerticalLayout {
+                    if !root.r.trusted && root.has-code: VerticalLayout {
                         padding-top: !root.has-list ? 0px : root.short ? 12px : 16px;
                         Rectangle {
                             height: wl.preferred-height;
@@ -237,14 +238,35 @@ component RequestSheet inherits Panel {
                                         spacing: 2px;
                                         horizontal-stretch: 1;
                                         Caps { text: "Check code"; }
-                                        Text { text: "Same as on " + root.r.peer + "?"; color: Theme.secondary; font-size: 12px; overflow: elide; }
+                                        Text { text: "Same on both screens?"; color: Theme.secondary; font-size: 12px; overflow: elide; }
                                     }
                                     CheckCode { a: root.r.code-a; b: root.r.code-b; size: 24px; }
                                 }
                             }
                         }
                     }
-                    if !root.r.trusted: HorizontalLayout {
+                    // No code from an older Zipp: what to do, and what can still be done now.
+                    if !root.r.trusted && !root.has-code: VerticalLayout {
+                        padding-top: !root.has-list ? 0px : root.short ? 12px : 16px;
+                        padding-bottom: root.short ? 14px : 18px;
+                        Rectangle {
+                            height: old-words.preferred-height;
+                            border-radius: Theme.radius-inner;
+                            background: Theme.well;
+                            border-width: 1px;
+                            border-color: Theme.divider;
+                            old-words := VerticalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: root.short ? 10px : 14px;
+                                padding-bottom: root.short ? 11px : 15px;
+                                spacing: 3px;
+                                Text { text: "Update Zipp on " + root.r.peer; color: Theme.text; font-size: 14px; font-weight: 500; wrap: word-wrap; }
+                                Text { text: "Its version has no code to compare, so it can't be added to your devices here. You can still accept this."; color: Theme.secondary; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                    if !root.r.trusted && root.has-code: HorizontalLayout {
                         padding-left: 4px;
                         padding-right: 4px;
                         padding-top: root.short ? 10px : 16px;

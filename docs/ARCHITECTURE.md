@@ -138,13 +138,32 @@ hole punching is easier over UDP.
 - Both sides present certificates (mutual TLS). rustls makes each prove it holds its key.
 - A sender that knows which device it wants (discovered, or one of your own) pins that ID in
   the handshake. An impostor at the right address fails before anything is sent.
-- Your own devices: both ends of every connection derive a 6-digit code from the TLS session
-  with the RFC 8446 exporter. A machine in the middle would end up with two sessions and two
-  different codes. A sender shows the code while it waits for an answer, and the receiver's
+- Your own devices: the two ends of a connection make an 8-digit code (`pairing.rs`) from the TLS
+  session (the RFC 8446 exporter), both device IDs and a random number from each. A machine in the
+  middle ends up with two sessions and two different codes. The receiver sends a hash of its number
+  first (`Seal`), then the sender tells its own (`Nonce`), and the receiver tells the hashed one
+  (`Reveal`) only once the request is the one being asked about (the app says so, with
+  `Engine::asking`), so neither number can be chosen to make the codes match, and each
+  try takes another request in front of the person or another send. A place among the waiting requests stays
+  taken for a few seconds after such a sender goes. A sender shows the code while it waits for an answer, and the receiver's
   request asks whose device this is. Picking "Mine" after checking the codes match stores the
   sender as trusted: its transfers are accepted without asking from then on. Trust goes one
   way, from the receiver to the sender. (Older versions paired as a separate step; a
   `PairRequest` from one is now declined.)
+- Versions up to 1.1 made the code from the session alone, which a machine in the middle could
+  retry until both matched. They speak `zipp/1` (the TLS ALPN name; the code above needs
+  `zipp/2`, and a device offers both). With one of those, sending and receiving work as before, but
+  this version shows no code for it, won't mark it as yours from a request, and says to update it.
+  An old receiver still shows its own code and offers to mark the sender, which can't be stopped
+  from here: the sender says to ignore it. Each device only sees the version of what it's connected
+  to, which may be the machine in the middle, so the new code has eight digits and the old one six,
+  and the request says to check all eight. A Zipp code adds an old device safely. Devices already
+  marked stay marked.
+- A stranger's name with more than five digits is shown with "#" for each: otherwise the machine in
+  the middle could call itself "Bob's PC · Code 4829 1307" and be believed. For the same reason the
+  sender says "No code yet" until there is one, and a stranger's own words aren't shown when a
+  transfer fails, only what kind of failure it was. Versions up to 1.1
+  still show such a name.
 - Receive modes: *everyone* (each transfer asks, except from your own devices), *your own
   devices only*, or *off*.
 - Session resumption is disabled so every connection proves both keys again.
@@ -162,7 +181,7 @@ zipp://once?…
 The device ID is the full SHA-256 one, so the scanner pins it in the TLS handshake and reaches
 exactly the device whose screen it read. The secret is 80 random bits that live for five minutes
 (ten for "once") and only on that screen, so the device showing it knows that whoever presents it
-saw it. That checks both ways with nothing to compare, unlike the 6-digit code. After the Hellos
+saw it. That checks both ways with nothing to compare, unlike the 8-digit code. After the Hellos
 the scanner sends `Claim { purpose, secret }`:
 
 - *add*: the shower checks the secret (in constant time; it's spent at once), takes the scanner
@@ -208,8 +227,10 @@ arrives before anyone has approved anything).
 ```
 sender (client)                         receiver (server)
   Hello                  ───────────▶
-                         ◀───────────   Hello
+                         ◀───────────   Hello, Seal
+  Nonce                  ───────────▶
   Offer                  ───────────▶   (person approves, or one of their own devices)
+                         ◀───────────   Reveal (only when the person is being asked)
                          ◀───────────   Accept | Decline
   FileStart, Data…, FileEnd(sha256)   per file, in entry order
                          ◀───────────   Progress (bytes safely written)

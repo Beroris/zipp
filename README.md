@@ -14,9 +14,13 @@ To run Zipp without installing, download **Zipp-&lt;version&gt;-Portable.exe** i
 
 The first time another device sends to this PC, Windows may ask whether Zipp can use the network. Allow it on private networks, or nothing can reach it.
 
-On a Linux server or a Raspberry Pi, build the `zipp` command from source for now (below), and copy `target/release/zipp-cli` to `~/.local/bin/zipp`. A one-line install comes with the next version.
+On a Linux server, a Raspberry Pi or any computer you reach over SSH, install the `zipp` command with one line:
 
-`zipp service install` keeps it receiving in the background from start-up. Run `zipp pair`: it draws a QR code in the terminal, and scanning it with Zipp on your phone makes each the other's own device, so they send to each other without asking. Your phone and computers then see the server like any other device.
+```
+curl -fsSL https://raw.githubusercontent.com/Beroris/zipp/main/scripts/install.sh | sh -s -- --service
+```
+
+It works on any 64-bit Intel, AMD or ARM Linux. That puts `zipp` in `~/.local/bin` (no sudo) and, with `--service`, keeps it receiving in the background from start-up. Leave `--service` off to just install the command. Then run `zipp pair`: it draws a QR code in the terminal, and scanning it with Zipp on your phone makes each the other's own device, so they send to each other without asking. Your phone and computers then see the server like any other device.
 
 ```
 zipp devices                       what's nearby
@@ -56,7 +60,8 @@ pwsh scripts/package-windows.ps1        # Windows: the installer and portable co
 sh scripts/package-macos.sh --install   # macOS: builds Zipp.app and puts it in Applications
 sh scripts/install-linux.sh             # Linux: the app, with an entry in the app menu, and the zipp command
 cargo build --release -p zipp-cli       # the zipp command alone: target/release/zipp-cli
-pwsh scripts/package-linux.ps1          # Windows: the command for Linux (x86_64 and arm64) in dist\
+sh scripts/package-linux.sh             # Linux or macOS: the command for x86_64 and arm64 Linux in dist/
+pwsh scripts/package-linux.ps1          # the same, from Windows
 sh scripts/package-ios.sh               # iOS Simulator: dist/ios-sim/Zipp.app
 sh scripts/package-ios.sh --install     # iPhone: signs, installs and opens it
 cargo test -p zipp-core -p zipp-ui -p zipp-cli

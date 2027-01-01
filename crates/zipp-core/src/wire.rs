@@ -143,9 +143,8 @@ pub async fn read_header<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<(u8, u32
     Ok((h[0], u32::from_le_bytes(h[1..].try_into().unwrap())))
 }
 
-/// Reads a payload of `len` bytes into `buf` (cleared first, reusing its capacity).
+/// Reads a payload of `len` bytes into `buf`, over what was in it (reusing its capacity).
 pub async fn read_payload<R: AsyncRead + Unpin>(r: &mut R, len: u32, buf: &mut Vec<u8>) -> io::Result<()> {
-    buf.clear();
     buf.resize(len as usize, 0);
     r.read_exact(buf).await?;
     Ok(())

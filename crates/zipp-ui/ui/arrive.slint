@@ -551,6 +551,10 @@ export component ArriveCard inherits Panel {
             height: root.a.state == 2 ? failed.preferred-height : 0px;
             visible: root.a.state == 2;
             failed := VerticalLayout {
+                padding-top: 8px;
+                spacing: 2px;
+                // What it was, as every other state says: two that stopped can be told apart.
+                Text { text: root.a.title; color: Theme.text; font-size: 14px; font-weight: 500; overflow: elide; }
                 Text {
                     text: root.a.status;
                     color: Theme.secondary;

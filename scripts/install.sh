@@ -66,13 +66,20 @@ if [ -z "$version" ]; then
     esac
 fi
 
-tmp=$(mktemp)
+# Beside where it's going: a program in /tmp can't be run on every computer.
+mkdir -p "$bindir"
+tmp=$(mktemp "$bindir/.zipp.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
 echo "Downloading zipp $version for $arch…"
-fetch "https://github.com/$repo/releases/download/v$version/Zipp-$version-Linux-$arch" "$tmp"
+fetch "https://github.com/$repo/releases/download/v$version/Zipp-$version-Linux-$arch" "$tmp" || {
+    echo "Couldn't download zipp $version for Linux ($arch)." >&2
+    echo "See whether that release has it: https://github.com/$repo/releases/tag/v$version" >&2
+    echo "If it doesn't, pick another with --version, or build it: https://github.com/$repo#building" >&2
+    exit 1
+}
 chmod 755 "$tmp"
 "$tmp" --version >/dev/null 2>&1 || { echo "The download doesn't run on this computer." >&2; exit 1; }
-mkdir -p "$bindir"
 mv -f "$tmp" "$bin"
 trap - EXIT
 echo "Installed $bin"

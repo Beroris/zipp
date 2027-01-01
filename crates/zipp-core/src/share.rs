@@ -287,6 +287,10 @@ pub async fn serve(mut tcp: TcpStream, share: Option<Arc<Share>>, downloaded: im
                 send_preview(&mut tcp, &share, n.parse().unwrap_or(usize::MAX), head).await;
                 false
             }
+            ["geist.ttf"] => {
+                let _ = respond(&mut tcp, "200 OK", "font/ttf", &[("Cache-Control", "private, max-age=86400".into())], if head { b"" } else { FONT }).await;
+                false
+            }
             // A photo, to look at in the browser rather than download.
             ["v", n] => match n.parse::<usize>().ok().and_then(|n| share.items.get(n)).and_then(|i| viewable(&i.name).map(|kind| (i, kind))) {
                 Some((item, kind)) => {
@@ -662,36 +666,54 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
+/// The page's type, the same as the app's. Served from here too: the page works with no internet.
+const FONT: &[u8] = include_bytes!("../../../assets/fonts/GeistVariable.ttf");
+
+/// The app's look (see the UI's theme.slint): pure greys, hairlines, small radii, and the orange
+/// for the one main action.
 const STYLE: &str = r#"
-:root{color-scheme:light dark;--bg:#f0f0f2;--card:#e9e9ec;--well:#dcdce0;--text:#18181b;--dim:#606068;--line:rgba(0,0,0,.07);--edge:rgba(0,0,0,.1);--pri:#1c1c21;--on:#f4f4f6;--dot:#80688f}
-@media (prefers-color-scheme:dark){:root{--bg:#0d0d0f;--card:#202025;--well:#2b2b31;--text:#eeeef2;--dim:#a1a1aa;--line:rgba(255,255,255,.07);--edge:rgba(255,255,255,.1);--pri:#e7e5e9;--on:#121214;--dot:#c4b3d0}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-text-size-adjust:100%}
-main{max-width:560px;margin:0 auto;padding:44px 20px 40px}
-.brand{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:14px;margin-bottom:28px}
-.brand i{width:8px;height:8px;border-radius:50%;background:var(--dot)}
-h1{font-weight:400;font-size:28px;line-height:1.2;margin:0 0 8px;overflow-wrap:anywhere}
-.sub{color:var(--dim);margin:0 0 26px}
-.hero{display:block;position:relative;border-radius:18px;overflow:hidden;margin:0 0 14px;background:var(--well);aspect-ratio:4/3;color:var(--dim)}
-.hero svg{position:absolute;left:50%;top:50%;width:40px;height:40px;margin:-20px 0 0 -20px}
+:root{color-scheme:light dark;--bg:#f3f3f3;--card:#fff;--well:#efefef;--text:#1a1a1a;--dim:#5f5f5f;--line:rgba(0,0,0,.06);--edge:rgba(0,0,0,.09);--hover:rgba(0,0,0,.04);--press:rgba(0,0,0,.07);--pri:#ea580c;--on:#160c04}
+@media (prefers-color-scheme:dark){:root{--bg:#0c0c0c;--card:#181818;--well:#242424;--text:#ededed;--dim:#a3a3a3;--line:rgba(255,255,255,.06);--edge:rgba(255,255,255,.09);--hover:rgba(255,255,255,.05);--press:rgba(255,255,255,.09);--pri:#f97316}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 Geist,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-text-size-adjust:100%;-webkit-font-smoothing:antialiased}
+main{max-width:560px;margin:0 auto;padding:max(36px,env(safe-area-inset-top)) 20px 40px}
+a{color:inherit;text-decoration:none}
+a:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+.brand{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;margin-bottom:32px}
+.brand svg{width:20px;height:20px}
+h1{font-weight:600;font-size:24px;line-height:1.25;letter-spacing:-.5px;margin:0 0 6px;overflow-wrap:anywhere;text-wrap:balance}
+.sub{color:var(--dim);margin:0 0 24px;font-variant-numeric:tabular-nums}
+.hero{display:block;position:relative;border:1px solid var(--edge);border-radius:12px;overflow:hidden;margin:0 0 12px;background:var(--well);aspect-ratio:4/3;color:var(--dim)}
+.hero svg{position:absolute;left:50%;top:50%;width:36px;height:36px;margin:-18px 0 0 -18px}
 .hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-img[data-p]{opacity:0;transition:opacity .25s}
-img[data-p].on{opacity:1}
-.card{background:var(--card);border:1px solid var(--edge);border-radius:18px;overflow:hidden}
-.row{display:flex;align-items:center;gap:12px;padding:10px 16px 10px 10px;border-top:1px solid var(--line);color:inherit;text-decoration:none}
+img[data-p]{opacity:0;transition:opacity .2s}
+img[data-p].on,.on+.play{opacity:1}
+.card{background:var(--card);border:1px solid var(--edge);border-radius:12px;overflow:hidden}
+.row{display:flex;align-items:center;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
-.rest{display:flex;align-items:center;gap:12px;flex:1;min-width:0;color:inherit;text-decoration:none}
-.thumb{position:relative;flex:none;width:48px;height:48px;border-radius:11px;overflow:hidden;background:var(--well);display:grid;place-items:center;color:var(--dim);font-size:10.5px;font-weight:600;letter-spacing:.3px;text-decoration:none}
+.row>.thumb{margin-left:12px}
+.rest{display:flex;align-items:center;gap:12px;flex:1;min-width:0;min-height:64px;padding:10px 12px;transition:background .11s}
+.rest:focus-visible{outline-offset:-3px;border-radius:12px}
+.thumb{position:relative;flex:none;width:44px;height:44px;border-radius:7px;overflow:hidden;background:var(--well);display:grid;place-items:center;color:var(--dim);font-size:11px;font-weight:600;letter-spacing:.2px}
 .thumb svg{width:20px;height:20px}
 .thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.play{position:absolute;right:3px;bottom:3px;width:17px;height:17px;border-radius:50%;background:rgba(0,0,0,.55);display:grid;place-items:center}
+.play{opacity:0;transition:opacity .2s;position:absolute;right:3px;bottom:3px;width:17px;height:17px;border-radius:50%;background:rgba(0,0,0,.6);display:grid;place-items:center}
 .play:after{content:'';margin-left:2px;border-left:6px solid #fff;border-top:4px solid transparent;border-bottom:4px solid transparent}
-.name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.size{color:var(--dim);font-size:14px;white-space:nowrap}
-.get{border:1px solid var(--edge);border-radius:99px;padding:6px 14px;font-size:14px;white-space:nowrap}
-.all{display:block;margin-top:18px;background:var(--pri);color:var(--on);text-align:center;text-decoration:none;border-radius:99px;padding:14px;font-size:16px}
-.foot{color:var(--dim);font-size:13px;margin-top:24px}
+.what{flex:1;min-width:0}
+.name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-weight:500;line-height:1.35}
+.size{display:block;color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+.more{padding:14px 16px;color:var(--dim);font-size:13px}
+.get{flex:none;border:1px solid var(--edge);border-radius:7px;padding:6px 12px;font-size:13px;font-weight:500;white-space:nowrap}
+.all{display:block;margin-top:14px;background:var(--pri);color:var(--on);text-align:center;border-radius:7px;padding:13px;font-weight:600;transition:filter .11s}
+.all:active{filter:brightness(.92)}
+.foot{color:var(--dim);font-size:13px;margin:24px 0 0}
+@media (hover:hover){.rest:hover{background:var(--hover)}.all:hover{filter:brightness(1.06)}}
+.rest:active{background:var(--press)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
 "#;
+
+/// The icon's mark, without its tile.
+const MARK: &str = r##"<svg viewBox="216 292 592 440" aria-hidden="true"><g stroke-width="112" stroke-linecap="round" stroke="#f97316" fill="#f97316"><g stroke="none"><circle cx="296" cy="412" r="30"/><circle cx="400" cy="412" r="44"/></g><path d="M524 412h180"/></g><g stroke-width="112" stroke-linecap="round" stroke="currentColor" fill="currentColor"><path d="M320 612h180"/><g stroke="none"><circle cx="624" cy="612" r="44"/><circle cx="728" cy="612" r="30"/></g></g></svg>"##;
 
 // Previews are made while the page is open: one that isn't ready yet is asked for again, and
 // each shows once it has loaded (one that never comes leaves the icon beneath it).
@@ -724,14 +746,16 @@ fn page(s: &Share) -> String {
     let mut rows = String::new();
     for (k, item) in s.items.iter().enumerate().take(500) {
         rows.push_str(&format!(
-            r#"<div class="row">{thumb}<a class="rest" href="/{t}/f/{k}" download><span class="name">{n}</span><span class="size">{z}</span><span class="get">Download</span></a></div>"#,
+            r#"<div class="row">{thumb}<a class="rest" href="/{t}/f/{k}" download><span class="what"><span class="name">{n}</span><span class="size">{z}</span></span>{get}</a></div>"#,
             thumb = thumb(t, k, item),
             n = esc(&item.name),
-            z = crate::engine::human_bytes(item.size)
+            z = crate::engine::human_bytes(item.size),
+            // With just the one, the button under it says so.
+            get = if s.items.len() > 1 { r#"<span class="get">Download</span>"# } else { "" }
         ));
     }
     if s.items.len() > 500 {
-        rows.push_str(&format!(r#"<div class="row"><span class="name size">and {} more, in the zip</span></div>"#, s.items.len() - 500));
+        rows.push_str(&format!(r#"<div class="row"><span class="more">and {} more, in the zip</span></div>"#, s.items.len() - 500));
     }
     // One photo or video: a big preview of it first.
     let hero = match s.items.as_slice() {
@@ -742,10 +766,14 @@ fn page(s: &Share) -> String {
         }
         _ => String::new(),
     };
-    let all = if s.items.len() > 1 { format!(r#"<a class="all" href="/{t}/all.zip" download>Download all ({})</a>"#, crate::engine::human_bytes(s.bytes)) } else { String::new() };
+    let all = if s.items.len() > 1 {
+        format!(r#"<a class="all" href="/{t}/all.zip" download>Download all ({})</a>"#, crate::engine::human_bytes(s.bytes))
+    } else {
+        format!(r#"<a class="all" href="/{t}/f/0" download>Download</a>"#)
+    };
     let what = if s.items.len() == 1 { esc(&s.title) } else { format!("{} files", s.items.len()) };
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>{from} is sharing {what}</title><style>{STYLE}</style></head><body><main><div class="brand"><i></i>Zipp</div><h1>{from} is sharing {what} with you</h1><p class="sub">{sum}</p>{hero}<div class="card">{rows}</div>{all}<p class="foot">This page comes straight from {from} over your local network. It stops working when they stop sharing.</p></main><script>{SCRIPT}</script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>{from} is sharing {what}</title><style>@font-face{{font-family:Geist;src:url(/{t}/geist.ttf);font-weight:100 900;font-display:swap}}{STYLE}</style></head><body><main><div class="brand">{MARK}Zipp</div><h1>{from} is sharing {what} with you</h1><p class="sub">{sum}</p>{hero}<div class="card">{rows}</div>{all}<p class="foot">This page comes straight from {from} over your local network. It stops working when they stop sharing.</p></main><script>{SCRIPT}</script></body></html>"#,
         from = esc(&s.from),
         sum = esc(&format!("{} {} · {}", s.items.len(), if s.items.len() == 1 { "file" } else { "files" }, crate::engine::human_bytes(s.bytes))),
     )
@@ -753,7 +781,7 @@ fn page(s: &Share) -> String {
 
 fn page_gone() -> String {
     format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Not shared any more</title><style>{STYLE}</style></head><body><main><div class="brand"><i></i>Zipp</div><h1>This link isn't sharing anything</h1><p class="sub">Whoever shared it has stopped, or the link isn't complete. Ask them to share again.</p></main></body></html>"#
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Not shared any more</title><style>{STYLE}</style></head><body><main><div class="brand">{MARK}Zipp</div><h1>This link isn't sharing anything</h1><p class="sub">Whoever shared it has stopped, or the link isn't complete. Ask them to share again.</p></main></body></html>"#
     )
 }
 
